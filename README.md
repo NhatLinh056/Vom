@@ -2,6 +2,8 @@
 
 App "notch" ở mép trên màn hình cho Windows 10/11, viết bằng Rust. Rê chuột lên để mở, rời chuột để đóng, Alt+` để mở ô Hỏi.
 
+Trong Cài đặt: bấm một tab để ẩn hoặc hiện, kéo để đổi thứ tự.
+
 Đây là bản viết mới từ đầu, lấy cảm hứng từ thể loại app notch như Nusa. Không dùng code, hình hay chữ của Nusa.
 
 ## Build

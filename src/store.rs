@@ -4,9 +4,28 @@ use chrono::{Local, NaiveDate, NaiveDateTime};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub enum Tab {
+    Home,
+    Music,
+    Today,
+    Timer,
+    Shelf,
+    Clips,
+    Ask,
+    System,
+    Notes,
+    Settings,
+}
+
+/// Every tab a person can show, hide or move. Settings isn't here because it must stay reachable.
+pub const TABS: [Tab; 9] = [Tab::Home, Tab::Music, Tab::Today, Tab::Timer, Tab::Shelf, Tab::Clips, Tab::Ask, Tab::System, Tab::Notes];
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Order of the tab strip, and whether each tab shows.
+    pub tabs: Vec<(Tab, bool)>,
     pub monitor: usize,
     pub open_on_hover: bool,
     pub hide_on_fullscreen: bool,
@@ -29,6 +48,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            tabs: TABS.map(|t| (t, true)).to_vec(),
             monitor: 0,
             open_on_hover: true,
             hide_on_fullscreen: true,
@@ -45,6 +65,36 @@ impl Default for Settings {
             water_every_min: 0,
             ai_model: "gemini-flash-latest".into(),
             ai_key_sealed: String::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// Repairs a list that came from an older version or was edited by hand.
+    pub fn tidy(mut self) -> Self {
+        let mut seen = vec![];
+        self.tabs.retain(|t| TABS.contains(&t.0) && !seen.contains(&t.0) && { seen.push(t.0); true });
+        self.tabs.extend(TABS.iter().filter(|t| !seen.contains(t)).map(|t| (*t, true)));
+        if !self.tabs.iter().any(|t| t.1) {
+            self.tabs[0].1 = true;
+        }
+        self
+    }
+    pub fn shown(&self) -> impl Iterator<Item = Tab> + '_ {
+        self.tabs.iter().filter(|t| t.1).map(|t| t.0)
+    }
+    /// Shows or hides a tab. The last one left stays.
+    pub fn flip_tab(&mut self, t: Tab) -> bool {
+        let only = self.shown().count() == 1;
+        match self.tabs.iter_mut().find(|x| x.0 == t) {
+            Some(x) if !(x.1 && only) => { x.1 ^= true; true }
+            _ => false,
+        }
+    }
+    pub fn move_tab(&mut self, t: Tab, to: usize) -> bool {
+        match self.tabs.iter().position(|x| x.0 == t) {
+            Some(i) if i != to && to < self.tabs.len() => { let x = self.tabs.remove(i); self.tabs.insert(to, x); true }
+            _ => false,
         }
     }
 }
@@ -123,6 +173,22 @@ pub fn open_key(sealed: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tab_list() {
+        let mut s = Settings { tabs: vec![(Tab::Music, true), (Tab::Music, false), (Tab::Settings, true), (Tab::Home, false)], ..Default::default() }.tidy();
+        assert_eq!(s.tabs.len(), 9);
+        assert_eq!(s.tabs[..2], [(Tab::Music, true), (Tab::Home, false)]);
+        assert!(s.move_tab(Tab::Home, 0) && !s.move_tab(Tab::Home, 0) && !s.move_tab(Tab::Home, 9));
+        assert_eq!(s.tabs[0].0, Tab::Home);
+        for t in s.shown().collect::<Vec<_>>() {
+            s.flip_tab(t);
+        }
+        assert_eq!(s.shown().count(), 1);
+        let none = Settings { tabs: TABS.map(|t| (t, false)).to_vec(), ..Default::default() }.tidy();
+        assert_eq!(none.shown().count(), 1);
+        // 0.1 files have no tab list at all.
+        assert_eq!(serde_json::from_str::<Settings>("{}").unwrap().tidy().shown().count(), 9);
+    }
     #[test]
     fn round_trip_and_recovery() {
         let d = std::env::temp_dir().join(format!("vom-test-{}", std::process::id()));

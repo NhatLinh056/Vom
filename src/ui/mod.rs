@@ -1,42 +1,46 @@
 pub mod style;
 mod tabs;
 
-use crate::{core::{lrc, timer::{Mode, Timer}}, live::{Hub, Media, Power, Toast}, platform, store::{self, Data, Settings}};
+use crate::{core::{lrc, timer::{Mode, Timer}}, live::{Hub, Media, Power, Toast}, platform, store::{self, Data, Settings, Tab}};
 use chrono::{Local, Timelike};
 use egui::{vec2, Align2, Color32, Context, Event, Key, Pos2, Rect, TextureHandle, Ui, Vec2};
 use std::{path::PathBuf, time::Duration};
 use style::*;
 
-/// The window never changes size; the visible notch is a shape cut out of it.
-pub const WINDOW: Vec2 = vec2(740.0, 340.0);
-const OPEN: Vec2 = vec2(700.0, 322.0);
-const FLARE: f32 = 9.0;
+/// The window never changes size; the visible notch is drawn inside it.
+pub const WINDOW: Vec2 = vec2(540.0, 300.0);
+const FLARE: f32 = 8.0;
+const PAD: Vec2 = vec2(16.0, 9.0);
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Tab {
-    Home,
-    Music,
-    Today,
-    Timer,
-    Shelf,
-    Clips,
-    Ask,
-    System,
-    Notes,
-    Settings,
+pub fn name_of(t: Tab) -> &'static str {
+    match t {
+        Tab::Home => "Nhà",
+        Tab::Music => "Nhạc",
+        Tab::Today => "Hôm nay",
+        Tab::Timer => "Hẹn giờ",
+        Tab::Shelf => "Kệ file",
+        Tab::Clips => "Clipboard",
+        Tab::Ask => "Hỏi",
+        Tab::System => "Máy",
+        Tab::Notes => "Ghi chú",
+        Tab::Settings => "Cài đặt",
+    }
 }
 
-const TABS: [(Tab, &str); 9] = [
-    (Tab::Home, "Nhà"),
-    (Tab::Music, "Nhạc"),
-    (Tab::Today, "Hôm nay"),
-    (Tab::Timer, "Hẹn giờ"),
-    (Tab::Shelf, "Kệ file"),
-    (Tab::Clips, "Clipboard"),
-    (Tab::Ask, "Hỏi"),
-    (Tab::System, "Máy"),
-    (Tab::Notes, "Ghi chú"),
-];
+pub fn icon_of(t: Tab) -> Icon {
+    match t {
+        Tab::Home => Icon::Home,
+        Tab::Music => Icon::Note,
+        Tab::Today => Icon::Check,
+        Tab::Timer => Icon::Clock,
+        Tab::Shelf => Icon::Tray,
+        Tab::Clips => Icon::Clip,
+        Tab::Ask => Icon::Spark,
+        Tab::System => Icon::Chip,
+        Tab::Notes => Icon::Pencil,
+        Tab::Settings => Icon::Gear,
+    }
+}
 
 pub struct App {
     pub hub: Hub,
@@ -48,6 +52,15 @@ pub struct App {
     pinned: bool,
     size: Vec2,
     vel: Vec2,
+    /// 0 shows the closed notch, 1 the open panel; in between they cross-fade.
+    reveal: f32,
+    /// When the tab last changed and which way its content slides in from.
+    turn: (f64, f32),
+    /// Size of the hole cut in the window while things move.
+    cut: Option<Vec2>,
+    placed: (f64, bool),
+    warm: usize,
+    tet: (chrono::NaiveDate, (i64, i64)),
     edge_since: Option<f64>,
     pub timer: Option<Timer>,
     toast: Option<(Toast, f64)>,
@@ -76,14 +89,20 @@ impl App {
         let win = platform::Window::new(cc, &hub);
         let mut app = Self {
             win,
-            set: if demo.is_some() { Settings::default() } else { store::load("settings.json") },
+            set: if demo.is_some() { Settings::default() } else { store::load::<Settings>("settings.json").tidy() },
             data: if demo.is_some() { Data::default() } else { store::load("data.json") },
             hub,
             tab: Tab::Home,
             open: false,
             pinned: false,
-            size: vec2(180.0, 30.0),
+            size: vec2(130.0, 26.0),
             vel: Vec2::ZERO,
+            reveal: 0.0,
+            turn: (-9.0, 0.0),
+            cut: None,
+            placed: (-9.0, false),
+            warm: 0,
+            tet: Default::default(),
             edge_since: None,
             timer: None,
             toast: None,
@@ -103,12 +122,44 @@ impl App {
             seek: None,
             demo: None,
         };
+        app.tab = app.set.shown().next().unwrap_or(Tab::Home);
         app.push_prefs();
         match demo {
             Some(dir) => app.demo = Some(Demo::fill(&mut app, dir)),
             None => app.hub.start(rx),
         }
         app
+    }
+
+    pub fn go(&mut self, t: Tab, now: f64) {
+        if t == self.tab {
+            return;
+        }
+        let at = |t: Tab| self.set.shown().position(|x| x == t).unwrap_or(99);
+        self.turn = (now, if at(t) > at(self.tab) { 1.0 } else { -1.0 });
+        self.tab = t;
+        self.focus_input = t == Tab::Ask;
+    }
+
+    /// Each tab is only as big as what it holds.
+    fn panel(&self) -> Vec2 {
+        match self.tab {
+            Tab::Home => vec2(460.0, 142.0),
+            Tab::Music => vec2(460.0, 158.0),
+            Tab::Today => vec2(500.0, 226.0),
+            Tab::Timer => vec2(440.0, 166.0),
+            Tab::Shelf if self.data.shelf.is_empty() => vec2(420.0, 128.0),
+            Tab::Shelf => vec2(440.0, 88.0 + 36.0 * self.data.shelf.len().clamp(1, 4) as f32),
+            Tab::Clips => vec2(440.0, 204.0),
+            Tab::Ask => {
+                let l = self.hub.lock();
+                let h = if l.asking || l.answer.is_some() { 212.0 } else if self.ask_in.trim().is_empty() { 104.0 } else { 134.0 };
+                vec2(424.0, h)
+            }
+            Tab::System => vec2(460.0, 174.0),
+            Tab::Notes => vec2(420.0, 190.0),
+            Tab::Settings => vec2(500.0, 268.0),
+        }
     }
 
     fn push_prefs(&self) {
@@ -210,44 +261,46 @@ impl App {
         self.art.as_ref().map_or(GOLD, |a| a.2)
     }
 
-    /// Size and contents of the notch when it is closed.
-    fn closed_size(&self, ui: &Ui, lyric: Option<&str>) -> Vec2 {
-        if self.toast.is_some() {
-            return vec2(330.0, 46.0);
+    /// Size of the notch when it is closed.
+    fn closed_size(&self, ui: &Ui, lyric: Option<&(String, f64)>) -> Vec2 {
+        if let Some((t, _)) = &self.toast {
+            let two = matches!(t, Toast::Info { detail, .. } | Toast::Alarm { detail, .. } if !detail.is_empty());
+            return if two { vec2(270.0, 42.0) } else { vec2(236.0, 30.0) };
         }
-        let l = self.hub.lock();
-        let busy = self.timer.is_some() || l.media.as_ref().is_some_and(|m| m.playing);
-        let base = if busy { vec2(230.0, 30.0) } else { vec2(150.0, 28.0) };
+        let playing = self.hub.lock().media.as_ref().is_some_and(|m| m.playing);
         match lyric {
-            Some(t) if !t.is_empty() => {
-                let w = ui.fonts(|f| f.layout_no_wrap(t.into(), plain(13.0), SHELL).size().x);
-                vec2((w + 40.0).clamp(base.x, 520.0), 54.0)
+            Some((t, _)) if self.timer.is_none() => {
+                let w = ui.fonts(|f| f.layout_no_wrap(t.clone(), plain(12.5), SHELL).size().x);
+                vec2((w + 88.0).clamp(176.0, 440.0), 28.0)
             }
-            _ => base,
+            _ if playing || self.timer.is_some() => vec2(172.0, 28.0),
+            _ => vec2(118.0, 26.0),
         }
     }
 
-    fn lyric_now(&self) -> Option<String> {
+    /// The line being sung and how many seconds ago it began.
+    fn lyric_now(&self) -> Option<(String, f64)> {
         let l = self.hub.lock();
         if !self.set.lyrics_in_notch || !l.media.as_ref().is_some_and(|m| m.playing) {
             return None;
         }
-        lrc::current(&l.lyrics, l.position()).map(|i| l.lyrics[i].text.clone())
+        let pos = l.position();
+        lrc::current(&l.lyrics, pos).map(|i| (l.lyrics[i].text.clone(), pos - l.lyrics[i].at)).filter(|x| !x.0.is_empty())
     }
 
-    fn draw_closed(&self, ui: &mut Ui, r: Rect, lyric: Option<&str>, now: f64) {
+    fn draw_closed(&self, ui: &mut Ui, r: Rect, lyric: Option<&(String, f64)>, now: f64) {
         let p = ui.painter().clone();
         if let Some((t, _)) = &self.toast {
             let inner = r.shrink2(vec2(18.0, 0.0));
             match t {
                 Toast::Volume { level, muted } => {
-                    icon(&p, Pos2::new(inner.left() + 8.0, r.center().y), 9.0, if *muted { Icon::Mute } else { Icon::Speaker }, SHELL);
-                    bar(ui, Rect::from_min_max(Pos2::new(inner.left() + 30.0, r.center().y - 3.0), Pos2::new(inner.right() - 44.0, r.center().y + 3.0)), if *muted { 0.0 } else { *level }, GOLD);
+                    icon(&p, Pos2::new(inner.left() + 6.0, r.center().y), 7.0, if *muted { Icon::Mute } else { Icon::Speaker }, SHELL);
+                    bar(ui, Rect::from_min_max(Pos2::new(inner.left() + 24.0, r.center().y - 3.0), Pos2::new(inner.right() - 40.0, r.center().y + 3.0)), if *muted { 0.0 } else { *level }, GOLD);
                     line(ui, inner.right_center(), Align2::RIGHT_CENTER, &if *muted { "Tắt".into() } else { format!("{:.0}%", level * 100.0) }, strong(13.0), SHELL, 44.0);
                 }
                 Toast::Brightness(b) => {
                     let used = line(ui, inner.left_center(), Align2::LEFT_CENTER, "Độ sáng", plain(13.0), DIM, 80.0);
-                    bar(ui, Rect::from_min_max(Pos2::new(inner.left() + used + 12.0, r.center().y - 3.0), Pos2::new(inner.right() - 44.0, r.center().y + 3.0)), *b, GOLD);
+                    bar(ui, Rect::from_min_max(Pos2::new(inner.left() + used + 12.0, r.center().y - 3.0), Pos2::new(inner.right() - 40.0, r.center().y + 3.0)), *b, GOLD);
                     line(ui, inner.right_center(), Align2::RIGHT_CENTER, &format!("{:.0}%", b * 100.0), strong(13.0), SHELL, 44.0);
                 }
                 Toast::Info { title, detail } | Toast::Alarm { title, detail } => {
@@ -256,43 +309,50 @@ impl App {
                     if detail.is_empty() {
                         line(ui, inner.center(), Align2::CENTER_CENTER, title, strong(13.5), c, inner.width());
                     } else {
-                        line(ui, Pos2::new(r.center().x, r.top() + 15.0), Align2::CENTER_CENTER, title, strong(13.5), c, inner.width());
-                        line(ui, Pos2::new(r.center().x, r.top() + 32.0), Align2::CENTER_CENTER, detail, plain(12.0), SHELL, inner.width());
+                        line(ui, Pos2::new(r.center().x, r.top() + 13.0), Align2::CENTER_CENTER, title, strong(12.5), c, inner.width());
+                        line(ui, Pos2::new(r.center().x, r.top() + 29.0), Align2::CENTER_CENTER, detail, plain(11.5), SHELL, inner.width());
                     }
                 }
             }
             return;
         }
         let l = self.hub.lock();
-        let mid = r.top() + 14.5;
-        let (left, right) = (r.left() + 14.0, r.right() - 14.0);
+        let mid = r.center().y - 0.5;
+        let (left, right) = (r.left() + 11.0, r.right() - 12.0);
         let playing = l.media.as_ref().is_some_and(|m| m.playing);
         let clock = Local::now().format("%H:%M").to_string();
         if let Some(t) = &self.timer {
             let c = if t.mode == Mode::Break { GREEN } else { GOLD };
-            bar(ui, Rect::from_min_size(Pos2::new(left, mid - 2.0), vec2(56.0, 4.0)), t.progress(now), c);
+            bar(ui, Rect::from_min_size(Pos2::new(left, mid - 2.0), vec2(74.0, 4.0)), t.progress(now), c);
             line(ui, Pos2::new(right, mid), Align2::RIGHT_CENTER, &t.face(now), strong(13.0), if t.running() { SHELL } else { DIM }, 80.0);
         } else if playing {
-            let cover = Rect::from_center_size(Pos2::new(left + 9.0, mid), Vec2::splat(18.0));
+            let cover = Rect::from_center_size(Pos2::new(left + 9.0, mid), Vec2::splat(17.0));
             match &self.art {
                 Some(a) => egui::Image::new(&a.1).corner_radius(4).paint_at(ui, cover),
                 None => { p.rect_filled(cover, 4, RAISED); }
             }
-            line(ui, Pos2::new(r.center().x, mid), Align2::CENTER_CENTER, &clock, strong(13.0), SHELL, 80.0);
+            match lyric {
+                Some((t, age)) => {
+                    // Each new line rises into place.
+                    let k = ease((*age / 0.3) as f32);
+                    line(ui, Pos2::new(r.center().x, mid + (1.0 - k) * 6.0), Align2::CENTER_CENTER, t, plain(12.5), SHELL.gamma_multiply(k), r.width() - 78.0);
+                }
+                None => { line(ui, Pos2::new(r.center().x, mid), Align2::CENTER_CENTER, &clock, strong(12.5), SHELL, 80.0); }
+            }
             for i in 0..4 {
                 let k = now as f32 * 5.0 + i as f32 * 1.7;
                 let h = 4.0 + 5.0 * (k.sin() * (k * 0.63).cos()).abs() * 1.6;
                 p.rect_filled(Rect::from_center_size(Pos2::new(right - 14.0 + i as f32 * 4.6, mid), vec2(2.6, h)), 1, self.accent());
             }
         } else {
-            line(ui, Pos2::new(r.center().x, mid), Align2::CENTER_CENTER, &clock, strong(13.0), SHELL, 80.0);
+            line(ui, Pos2::new(r.center().x, mid), Align2::CENTER_CENTER, &clock, strong(12.5), SHELL, 80.0);
             if let Some(b) = l.power.filter(|b| b.percent <= 20 && !b.plugged) {
                 line(ui, Pos2::new(right, mid), Align2::RIGHT_CENTER, &format!("{}%", b.percent), plain(11.5), RED, 40.0);
             }
         }
         if self.set.privacy_dots {
-            // Beside the clock when the left end is taken by the cover or the timer.
-            let mut x = if playing || self.timer.is_some() { r.center().x - 36.0 } else { left + 2.0 };
+            // Just after whatever already holds the left end.
+            let mut x = if self.timer.is_some() { left + 86.0 } else if playing { left + 25.0 } else { left + 2.0 };
             for (on, c) in [(!l.mic.is_empty(), GOLD), (!l.cam.is_empty(), GREEN)] {
                 if on {
                     p.circle_filled(Pos2::new(x, mid), 3.2, c);
@@ -300,43 +360,55 @@ impl App {
                 }
             }
         }
-        if let Some(t) = lyric.filter(|t| !t.is_empty()) {
-            line(ui, Pos2::new(r.center().x, r.top() + 38.0), Align2::CENTER_CENTER, t, plain(13.0), self.accent(), r.width() - 32.0);
-        }
     }
 
     fn draw_open(&mut self, ui: &mut Ui, now: f64, frame: &eframe::Frame) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 1.0;
-            for (t, name) in TABS {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for t in self.set.shown().collect::<Vec<_>>() {
                 let on = self.tab == t;
-                let g = ui.fonts(|f| f.layout_no_wrap(name.into(), if on { strong(13.0) } else { plain(13.0) }, SHELL));
-                let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 15.0, 24.0), egui::Sense::click());
+                let id = ui.id().with(("tab", t));
+                // The chosen tab opens out to show its name; the others are just icons.
+                let k = ui.ctx().animate_bool_with_time_and_easing(id, on, 0.2, ease);
+                let g = ui.fonts(|f| f.layout_no_wrap(name_of(t).into(), strong(11.5), GOLD));
+                let (r, _) = ui.allocate_exact_size(vec2(27.0 + (g.size().x + 5.0) * k, 22.0), egui::Sense::hover());
+                let resp = ui.interact(r, id.with("hit"), egui::Sense::click());
+                ui.painter().rect_filled(r.shrink2(vec2(1.0, 0.0)), 8, RAISED.gamma_multiply(k.max(if resp.hovered() { 0.5 } else { 0.0 })));
                 let c = if on { GOLD } else if resp.hovered() || resp.has_focus() { SHELL } else { DIM };
-                line(ui, r.center(), Align2::CENTER_CENTER, name, if on { strong(13.0) } else { plain(13.0) }, c, r.width());
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, name));
+                icon(ui.painter(), Pos2::new(r.left() + 13.5, r.center().y), 6.2, icon_of(t), c);
+                if k > 0.0 {
+                    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+                    p.galley(Pos2::new(r.left() + 25.0, r.center().y - g.size().y / 2.0), g, GOLD.gamma_multiply(k));
+                }
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, name_of(t)));
                 if resp.clicked() {
-                    self.tab = t;
-                    self.focus_input = t == Tab::Ask;
+                    self.go(t, now);
+                }
+                if !on {
+                    resp.on_hover_text(name_of(t));
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, Icon::Gear, 24.0, "Cài đặt", self.tab == Tab::Settings).clicked() {
-                    self.tab = Tab::Settings;
+                if icon_button(ui, Icon::Gear, 22.0, "Cài đặt", self.tab == Tab::Settings).clicked() {
+                    self.go(Tab::Settings, now);
                 }
-                if icon_button(ui, Icon::Pin, 24.0, if self.pinned { "Bỏ ghim" } else { "Ghim, không tự đóng" }, self.pinned).clicked() {
+                if icon_button(ui, Icon::Pin, 22.0, if self.pinned { "Bỏ ghim" } else { "Ghim, không tự đóng" }, self.pinned).clicked() {
                     self.pinned = !self.pinned;
                 }
                 let l = self.hub.lock();
                 if let Some(b) = l.power {
                     let c = if b.plugged { GREEN } else if b.percent <= 20 { RED } else { DIM };
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new(format!("{}%", b.percent)).font(plain(12.0)).color(c));
+                    ui.add_space(3.0);
+                    ui.label(egui::RichText::new(format!("{}%", b.percent)).font(plain(11.0)).color(c));
                 }
             });
         });
-        ui.add_space(8.0);
-        self.draw_tab(ui, now, frame);
+        ui.add_space(4.0);
+        let k = ease(((now - self.turn.0) / 0.22) as f32);
+        let area = ui.available_rect_before_wrap().translate(vec2(self.turn.1 * 18.0 * (1.0 - k), 0.0));
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(self.tab));
+        c.multiply_opacity(k);
+        self.draw_tab(&mut c, now, frame);
     }
 }
 
@@ -367,13 +439,16 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if settings {
-            (self.open, self.pinned, self.tab) = (true, true, Tab::Settings);
+            (self.open, self.pinned) = (true, true);
+            self.go(Tab::Settings, now);
         }
         if hotkey {
             if self.open && self.pinned {
                 (self.open, self.pinned) = (false, false);
             } else {
-                (self.open, self.pinned, self.tab, self.focus_input) = (true, true, Tab::Ask, true);
+                (self.open, self.pinned) = (true, true);
+                self.go(Tab::Ask, now);
+                self.focus_input = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
         }
@@ -385,7 +460,8 @@ impl eframe::App for App {
             (i.pointer.hover_pos().is_some_and(|p| body.contains(p)), files, !i.raw.hovered_files.is_empty(), i.pointer.any_pressed(), i.stable_dt.min(0.05))
         });
         if dragging || !dropped.is_empty() {
-            (self.open, self.tab) = (true, Tab::Shelf);
+            self.open = true;
+            self.go(Tab::Shelf, now);
         }
         for f in dropped {
             if !self.data.shelf.contains(&f) {
@@ -400,11 +476,11 @@ impl eframe::App for App {
         if self.demo.is_none() {
             if self.open != want && (want == false || self.set.open_on_hover) {
                 let since = *self.edge_since.get_or_insert(now);
-                if now - since >= if want { 0.12 } else { 0.45 } {
+                if now - since >= if want { 0.07 } else { 0.35 } {
                     self.open = want;
                     self.edge_since = None;
                 }
-                ctx.request_repaint_after(Duration::from_millis(60));
+                ctx.request_repaint_after(Duration::from_millis(16));
             } else {
                 self.edge_since = None;
             }
@@ -418,43 +494,77 @@ impl eframe::App for App {
         }
         let alarm = matches!(self.toast, Some((Toast::Alarm { .. }, _)));
         let hidden = full && self.set.hide_on_fullscreen && !self.open && !alarm;
-        self.win.place(self.set.monitor, WINDOW, hidden);
+        // Asking Windows about every screen is slow enough to cost a frame, so not while moving.
+        if self.placed.1 != hidden || self.set_dirty || (self.cut.is_none() && now - self.placed.0 > 0.5) {
+            self.win.place(self.set.monitor, WINDOW, hidden);
+            self.placed = (now, hidden);
+        }
         self.hub.lock().want_stats = self.open && self.tab == Tab::System;
 
         let lyric = self.lyric_now();
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
-            let goal = if self.open { OPEN } else { self.closed_size(ui, lyric.as_deref()) };
-            let steps = (dt / 0.004).ceil().max(1.0);
+            // Drawing each tab once, unseen, readies every letter so the first opening doesn't stutter.
+            if self.warm < 10 && self.demo.is_none() {
+                let keep = self.tab;
+                self.tab = store::TABS.get(self.warm).copied().unwrap_or(Tab::Settings);
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).id_salt("warm").invisible());
+                self.draw_open(&mut c, now, frame);
+                self.tab = keep;
+                self.warm += 1;
+                ctx.request_repaint();
+            }
+            let goal = if self.open { self.panel() } else { self.closed_size(ui, lyric.as_ref()) };
+            // Opening swells a touch past its size and settles; closing goes straight home.
+            let (w, damp) = if self.open { (20.0, 0.8) } else { (23.0, 1.0) };
+            let steps = (dt / 0.002).ceil().max(1.0);
             for _ in 0..steps as u32 {
-                let (h, w) = (dt / steps, 24.0);
-                self.vel += ((goal - self.size) * w * w - self.vel * 1.75 * w) * h;
+                let h = dt / steps;
+                self.vel += ((goal - self.size) * w * w - self.vel * 2.0 * damp * w) * h;
                 self.size += self.vel * h;
             }
-            let moving = (goal - self.size).length() > 0.4 || self.vel.length() > 4.0;
+            let mut moving = (goal - self.size).length() > 0.3 || self.vel.length() > 3.0;
             if !moving {
                 (self.size, self.vel) = (goal, Vec2::ZERO);
             }
-            self.size = self.size.clamp(vec2(60.0, 20.0), WINDOW - vec2(2.0 * FLARE + 2.0, 4.0));
+            self.reveal = if self.open { self.reveal + dt / 0.26 } else { self.reveal - dt / 0.13 }.clamp(0.0, 1.0);
+            moving |= self.reveal != if self.open { 1.0 } else { 0.0 };
+            self.size = self.size.clamp(vec2(60.0, 18.0), WINDOW - vec2(2.0 * FLARE + 4.0, 4.0));
             let s = self.size;
-            let radius = egui::remap_clamp(s.y, 30.0..=OPEN.y, 13.0..=26.0);
-            // One pixel of slack keeps the smooth painted edge inside the cut.
-            self.win.shape(&outline(cx, s.x + 2.0, s.y + 1.0, FLARE, radius), ctx.pixels_per_point());
-            paint_notch(ui.painter(), cx, s.x, s.y, FLARE, radius);
+            let round = |h: f32| egui::remap_clamp(h, 28.0..=150.0, 11.0..=22.0);
+            // Recutting the window every frame makes it judder. While moving, one hole big enough for
+            // the whole motion stays put and the smooth edge is painted inside it.
+            if moving {
+                let need = s.max(goal) + vec2(24.0, 14.0);
+                let cut = self.cut.map_or(need, |c| c.max(need)).min(WINDOW - vec2(2.0 * FLARE, 0.0));
+                if self.cut != Some(cut) {
+                    self.win.shape(&outline(cx, cut.x, cut.y, FLARE, 11.0), ctx.pixels_per_point());
+                    self.cut = Some(cut);
+                }
+            } else {
+                self.cut = None;
+                self.win.shape(&outline(cx, s.x + 2.0, s.y + 1.0, FLARE, round(s.y)), ctx.pixels_per_point());
+            }
+            paint_notch(ui.painter(), cx, s.x, s.y, FLARE, round(s.y));
             let body = Rect::from_min_size(Pos2::new(cx - s.x / 2.0, 0.0), s);
             let clip = ui.clip_rect().intersect(body);
-            if self.open {
-                let full = Rect::from_min_size(Pos2::new(cx - OPEN.x / 2.0, 0.0), OPEN);
-                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(full.shrink2(vec2(20.0, 12.0))));
+            let shown = ease((self.reveal - 0.2) / 0.8);
+            if self.reveal > 0.2 {
+                let p = self.panel();
+                let full = Rect::from_min_size(Pos2::new(cx - p.x / 2.0, -8.0 * (1.0 - shown)), p);
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(full.shrink2(PAD)).id_salt("open"));
                 c.set_clip_rect(clip);
-                c.set_opacity(egui::remap_clamp(s.y, OPEN.y * 0.55..=OPEN.y * 0.95, 0.0..=1.0));
+                c.set_opacity(shown);
                 self.draw_open(&mut c, now, frame);
-            } else {
-                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(body));
-                c.set_clip_rect(clip);
-                c.set_opacity(egui::remap_clamp((s - goal).length(), 0.0..=60.0, 1.0..=0.0));
-                self.draw_closed(&mut c, body, lyric.as_deref(), now);
             }
-            if moving {
+            let rest = 1.0 - (self.reveal * 4.0).min(1.0);
+            if rest > 0.0 {
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("closed"));
+                c.set_clip_rect(clip);
+                c.set_opacity(rest);
+                let row = Rect::from_min_size(body.min, vec2(s.x, s.y.min(goal.y.max(26.0)).min(42.0)));
+                self.draw_closed(&mut c, row, lyric.as_ref(), now);
+            }
+            if moving || now - self.turn.0 < 0.25 {
                 ctx.request_repaint();
             }
         });
@@ -478,7 +588,10 @@ impl App {
         }
         let l = self.hub.lock();
         if l.media.as_ref().is_some_and(|m| m.playing) && !hidden {
-            wait = wait.min(0.12);
+            // 30 a second for the closed notch's bars; the open lyrics need full speed only as a line changes.
+            let pos = l.position();
+            let gliding = lrc::current(&l.lyrics, pos).is_some_and(|i| pos - l.lyrics[i].at < 0.4);
+            wait = wait.min(if gliding { 0.0 } else if self.open { 0.1 } else { 0.033 });
         }
         if l.asking || l.lyrics_loading && self.open {
             wait = wait.min(0.1);
@@ -572,7 +685,9 @@ impl App {
             d.at = Some(now);
             let (_, tab) = SHOTS[d.step];
             self.open = tab.is_some();
-            self.tab = tab.unwrap_or(self.tab);
+            if let Some(t) = tab {
+                self.go(t, now);
+            }
             self.set.lyrics_in_notch = d.step == 1;
             self.toast = (d.step == 2).then_some((Toast::Volume { level: 0.62, muted: false }, now + 99.0));
             self.timer = (d.step == 3 || d.step == 7).then(|| Timer::start(Mode::Focus, 1500.0, now - 517.0));

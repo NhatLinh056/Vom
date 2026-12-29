@@ -56,13 +56,13 @@ pub fn theme(ctx: &Context) {
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|s| {
         s.interaction.selectable_labels = false;
-        s.spacing.item_spacing = vec2(8.0, 6.0);
-        s.spacing.button_padding = vec2(10.0, 4.0);
-        s.spacing.interact_size.y = 24.0;
+        s.spacing.item_spacing = vec2(6.0, 4.0);
+        s.spacing.button_padding = vec2(8.0, 2.0);
+        s.spacing.interact_size.y = 21.0;
         s.spacing.scroll = egui::style::ScrollStyle::thin();
-        s.text_styles.insert(egui::TextStyle::Body, plain(13.5));
-        s.text_styles.insert(egui::TextStyle::Button, plain(13.0));
-        s.text_styles.insert(egui::TextStyle::Small, plain(11.5));
+        s.text_styles.insert(egui::TextStyle::Body, plain(12.5));
+        s.text_styles.insert(egui::TextStyle::Button, plain(12.0));
+        s.text_styles.insert(egui::TextStyle::Small, plain(11.0));
         let v = &mut s.visuals;
         v.override_text_color = Some(SHELL);
         v.panel_fill = Color32::TRANSPARENT;
@@ -166,12 +166,25 @@ pub enum Icon {
     Gear,
     Speaker,
     Mute,
+    Home,
+    Note,
+    Check,
+    Clock,
+    Tray,
+    Clip,
+    Spark,
+    Chip,
+    Pencil,
 }
 
 pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
     let tri = |c: Pos2, d: f32| p.add(egui::Shape::convex_polygon(vec![c + vec2(-0.45 * d, -0.6) * s, c + vec2(0.6 * d, 0.0) * s, c + vec2(-0.45 * d, 0.6) * s], col, Stroke::NONE));
     let bar = |x: f32, w: f32, h: f32| p.rect_filled(Rect::from_center_size(c + vec2(x * s, 0.0), vec2(w * s, h * s)), CornerRadius::same(1), col);
     let st = Stroke::new((s * 0.2).max(1.3), col);
+    let path = |pts: &[(f32, f32)], closed: bool| {
+        let v = pts.iter().map(|&(x, y)| c + vec2(x, y) * s).collect();
+        p.add(if closed { egui::Shape::closed_line(v, st) } else { egui::Shape::line(v, st) });
+    };
     match i {
         Icon::Play => { tri(c, 1.0); }
         Icon::Pause => { bar(-0.3, 0.3, 1.2); bar(0.3, 0.3, 1.2); }
@@ -193,6 +206,48 @@ pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
                 p.line_segment([c + d * s * 0.5, c + d * s * 0.85], Stroke::new(s * 0.28, col));
             }
             p.circle_stroke(c, s * 0.45, Stroke::new(s * 0.28, col));
+        }
+        Icon::Home => {
+            path(&[(-0.85, 0.0), (0.0, -0.8), (0.85, 0.0)], false);
+            path(&[(-0.6, -0.1), (-0.6, 0.75), (0.6, 0.75), (0.6, -0.1)], false);
+        }
+        Icon::Note => {
+            p.circle_filled(c + vec2(-0.42, 0.55) * s, 0.3 * s, col);
+            p.circle_filled(c + vec2(0.5, 0.38) * s, 0.3 * s, col);
+            path(&[(-0.18, 0.55), (-0.18, -0.6), (0.74, -0.8), (0.74, 0.38)], false);
+        }
+        Icon::Check => {
+            path(&[(-0.75, -0.65), (0.75, -0.65), (0.75, 0.75), (-0.75, 0.75)], true);
+            path(&[(-0.38, 0.05), (-0.08, 0.35), (0.42, -0.25)], false);
+        }
+        Icon::Clock => {
+            p.circle_stroke(c, 0.8 * s, st);
+            path(&[(0.0, -0.42), (0.0, 0.05), (0.35, 0.22)], false);
+        }
+        Icon::Tray => {
+            path(&[(-0.85, 0.1), (-0.85, 0.7), (0.85, 0.7), (0.85, 0.1)], false);
+            path(&[(0.0, -0.8), (0.0, 0.25)], false);
+            path(&[(-0.35, -0.08), (0.0, 0.27), (0.35, -0.08)], false);
+        }
+        Icon::Clip => {
+            path(&[(-0.65, -0.55), (0.65, -0.55), (0.65, 0.8), (-0.65, 0.8)], true);
+            p.rect_filled(Rect::from_center_size(c - vec2(0.0, 0.6 * s), vec2(0.7, 0.4) * s), CornerRadius::same(1), col);
+        }
+        Icon::Spark => {
+            let k = 0.24;
+            let pts = [(0.0, -0.9), (k, -k), (0.9, 0.0), (k, k), (0.0, 0.9), (-k, k), (-0.9, 0.0), (-k, -k)];
+            path(&pts, true);
+        }
+        Icon::Chip => {
+            path(&[(-0.52, -0.52), (0.52, -0.52), (0.52, 0.52), (-0.52, 0.52)], true);
+            for d in [-0.25, 0.25] {
+                for (a, b) in [((d, -0.52), (d, -0.9)), ((d, 0.52), (d, 0.9)), ((-0.52, d), (-0.9, d)), ((0.52, d), (0.9, d))] {
+                    path(&[a, b], false);
+                }
+            }
+        }
+        Icon::Pencil => {
+            path(&[(-0.75, 0.75), (-0.62, 0.22), (0.38, -0.78), (0.78, -0.38), (-0.22, 0.62)], true);
         }
         Icon::Speaker | Icon::Mute => {
             p.rect_filled(Rect::from_center_size(c - vec2(0.5 * s, 0.0), vec2(0.35, 0.5) * s), CornerRadius::ZERO, col);
@@ -236,4 +291,9 @@ pub fn accent(img: &egui::ColorImage) -> Color32 {
     // Bright enough to read on black.
     let c = c.map(|x| (x / hi * 225.0) * 0.8 + 45.0);
     Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8)
+}
+
+/// Fast start, soft landing.
+pub fn ease(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
