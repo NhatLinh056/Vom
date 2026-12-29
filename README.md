@@ -12,7 +12,7 @@ Trên máy tính, mở Google Calendar > Cài đặt > chọn tên lịch > Tíc
 
 ## Đóm
 
-Chiếc đèn lồng nhỏ treo dưới notch, nhân vật vẽ riêng cho Vòm. Bấm để chọc, kéo để đung đưa. Trong Cài đặt chọn: khi mở notch, luôn treo, hoặc ẩn.
+Chiếc đèn lồng nhỏ treo dưới notch, nhân vật vẽ riêng cho Vòm. Bấm để chọc, kéo để đung đưa. Trong Cài đặt chọn: khi mở notch, luôn treo, hoặc ẩn. Mỗi khi Vòm khởi động, hoặc máy vừa ngủ dậy, Đóm thả xuống, thắp sáng, xoay vòng và báo hôm nay có gì. Muốn có màn chào mỗi lần mở máy thì bật "Chạy cùng Windows".
 
 ## Build
 
@@ -32,6 +32,6 @@ Từ Linux: `apt install mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, 
 
 ## Dữ liệu và mạng
 
-Dữ liệu nằm ở `%APPDATA%\Vom`. Lịch sử clipboard chỉ ở trong bộ nhớ, trừ mục đã ghim; bỏ qua thứ mà trình quản lý mật khẩu đánh dấu là riêng tư. Khóa Gemini và link lịch được Windows mã hóa theo tài khoản.
+Dữ liệu nằm ở `%APPDATA%\Vom`. Khóa Gemini và link lịch được Windows mã hóa theo tài khoản.
 
 App chỉ gọi ra ngoài tới: LRCLIB (tên bài và nghệ sĩ, tắt được), Open-Meteo (thành phố đã nhập), open.er-api.com (khi đổi tiền), Gemini (khi hỏi hoặc dịch, bằng khóa của người dùng), và link lịch đã dán.

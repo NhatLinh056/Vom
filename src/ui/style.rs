@@ -18,8 +18,13 @@ pub fn plain(size: f32) -> FontId {
     FontId::proportional(size)
 }
 
+/// Fonts are mapped, not read: the pages belong to the file, are shared with every program using it,
+/// and Windows can drop them at will. Reading them costs their full size twice, since egui copies.
 fn read(paths: &[&str]) -> Option<FontData> {
-    paths.iter().find_map(|p| std::fs::read(p).ok()).map(FontData::from_owned)
+    let file = paths.iter().find_map(|p| std::fs::File::open(p).ok())?;
+    // Safety: installed fonts are locked by Windows while in use. The map lives as long as the app.
+    let map = Box::leak(Box::new(unsafe { memmap2::Mmap::map(&file).ok()? }));
+    Some(FontData::from_static(map))
 }
 
 pub fn install(ctx: &Context, cjk: bool) {
@@ -212,9 +217,7 @@ pub enum Icon {
     Check,
     Clock,
     Tray,
-    Clip,
     Spark,
-    Chip,
     Pencil,
 }
 
@@ -270,22 +273,10 @@ pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
             path(&[(0.0, -0.8), (0.0, 0.25)], false);
             path(&[(-0.35, -0.08), (0.0, 0.27), (0.35, -0.08)], false);
         }
-        Icon::Clip => {
-            path(&[(-0.65, -0.55), (0.65, -0.55), (0.65, 0.8), (-0.65, 0.8)], true);
-            p.rect_filled(Rect::from_center_size(c - vec2(0.0, 0.6 * s), vec2(0.7, 0.4) * s), CornerRadius::same(1), col);
-        }
         Icon::Spark => {
             let k = 0.24;
             let pts = [(0.0, -0.9), (k, -k), (0.9, 0.0), (k, k), (0.0, 0.9), (-k, k), (-0.9, 0.0), (-k, -k)];
             path(&pts, true);
-        }
-        Icon::Chip => {
-            path(&[(-0.52, -0.52), (0.52, -0.52), (0.52, 0.52), (-0.52, 0.52)], true);
-            for d in [-0.25, 0.25] {
-                for (a, b) in [((d, -0.52), (d, -0.9)), ((d, 0.52), (d, 0.9)), ((-0.52, d), (-0.9, d)), ((0.52, d), (0.9, d))] {
-                    path(&[a, b], false);
-                }
-            }
         }
         Icon::Pencil => {
             path(&[(-0.75, 0.75), (-0.62, 0.22), (0.38, -0.78), (0.78, -0.38), (-0.22, 0.62)], true);

@@ -32,19 +32,6 @@ pub struct Power {
     pub plugged: bool,
 }
 
-#[derive(Clone, Default)]
-pub struct Stats {
-    pub cpu: f32,
-    pub cpu_hist: VecDeque<f32>,
-    pub ram_used: u64,
-    pub ram_total: u64,
-    pub down: u64,
-    pub up: u64,
-    pub disk_free: u64,
-    pub disk_total: u64,
-    pub top: Vec<(String, f32, u64)>,
-}
-
 #[derive(Default)]
 pub struct Live {
     pub media: Option<Media>,
@@ -60,10 +47,8 @@ pub struct Live {
     pub muted: bool,
     pub output: String,
     pub power: Option<Power>,
-    pub stats: Stats,
     pub mic: Vec<String>,
     pub cam: Vec<String>,
-    pub clips: VecDeque<String>,
     pub fullscreen: bool,
     pub weather: Option<Weather>,
     pub weather_err: String,
@@ -71,14 +56,13 @@ pub struct Live {
     pub events_err: String,
     pub events_loading: bool,
     pub toasts: VecDeque<Toast>,
-    pub apps: Vec<(String, PathBuf)>,
+    /// Start menu programs, read the first time someone searches for one.
+    pub apps: Option<Vec<(String, PathBuf)>>,
     pub answer: Option<Result<String, String>>,
     pub asking: bool,
     pub hotkey: bool,
     pub quit: bool,
     pub open_settings: bool,
-    pub watch_clipboard: bool,
-    pub want_stats: bool,
     pub want_lyrics: bool,
 }
 
@@ -93,14 +77,6 @@ impl Live {
         let same = |a: &Toast| std::mem::discriminant(a) == std::mem::discriminant(&t) && matches!(t, Toast::Volume { .. } | Toast::Brightness(_));
         self.toasts.retain(|x| !same(x));
         self.toasts.push_back(t);
-    }
-    pub fn add_clip(&mut self, text: String) {
-        if text.trim().is_empty() || text.len() > 200_000 {
-            return;
-        }
-        self.clips.retain(|c| *c != text);
-        self.clips.push_front(text);
-        self.clips.truncate(50);
     }
 }
 
@@ -132,11 +108,16 @@ impl Hub {
 
     pub fn start(&self, rx: mpsc::Receiver<MediaCmd>) {
         platform::start(self, rx);
-        self.go(stats_loop);
-        self.go(|h| {
-            let apps = platform::apps();
-            h.set(|l| l.apps = apps);
-        });
+    }
+
+    pub fn find_apps(&self) {
+        if self.lock().apps.is_none() {
+            self.lock().apps = Some(vec![]);
+            self.go(|h| {
+                let apps = platform::apps();
+                h.set(|l| l.apps = Some(apps));
+            });
+        }
     }
 
     pub fn song_changed(&self) {
@@ -221,69 +202,6 @@ impl Hub {
     }
 }
 
-fn stats_loop(h: Hub) {
-    use sysinfo::{Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
-    let mut sys = System::new();
-    let mut nets = Networks::new_with_refreshed_list();
-    let mut last = Instant::now();
-    let mut tick = 0u32;
-    loop {
-        // Only the open System tab needs a process list; closed, this costs almost nothing.
-        let want = h.lock().want_stats;
-        let cpu = platform::cpu_load(&mut sys);
-        sys.refresh_memory();
-        nets.refresh(true);
-        let dt = last.elapsed().as_secs_f64().max(0.1);
-        last = Instant::now();
-        let (d, u) = nets.values().fold((0, 0), |a, n| (a.0 + n.received(), a.1 + n.transmitted()));
-        let top = want.then(|| {
-            sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cpu().with_memory());
-            let n = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
-            let mut by_name = std::collections::HashMap::<String, (f32, u64)>::new();
-            for p in sys.processes().values().filter(|p| p.thread_kind().is_none() && p.pid().as_u32() != 0) {
-                let e = by_name.entry(p.name().to_string_lossy().trim_end_matches(".exe").to_string()).or_default();
-                *e = (e.0 + p.cpu_usage() / n, e.1 + p.memory());
-            }
-            let mut v: Vec<_> = by_name.into_iter().map(|(k, (c, m))| (k, c, m)).collect();
-            v.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.2.cmp(&a.2)));
-            v.truncate(5);
-            v
-        });
-        let disk = (tick % 30 == 0).then(|| {
-            let root = std::env::var("SystemDrive").map(|d| d + "\\").unwrap_or("/".into());
-            Disks::new_with_refreshed_list().iter().find(|d| d.mount_point().to_string_lossy() == root).map(|d| (d.available_space(), d.total_space()))
-        }).flatten();
-        {
-            let mut l = h.lock();
-            let s = &mut l.stats;
-            s.cpu = cpu;
-            let c = s.cpu;
-            s.cpu_hist.push_back(c);
-            while s.cpu_hist.len() > 60 {
-                s.cpu_hist.pop_front();
-            }
-            (s.ram_used, s.ram_total) = (sys.used_memory(), sys.total_memory());
-            (s.down, s.up) = ((d as f64 / dt) as u64, (u as f64 / dt) as u64);
-            if let Some(t) = top {
-                s.top = t;
-            }
-            if let Some((f, t)) = disk {
-                (s.disk_free, s.disk_total) = (f, t);
-            }
-        }
-        if want {
-            h.ctx.request_repaint();
-        }
-        tick += 1;
-        for _ in 0..if want { 4 } else { 12 } {
-            std::thread::sleep(Duration::from_millis(250));
-            if h.lock().want_stats != want {
-                break;
-            }
-        }
-    }
-}
-
 /// Turns downloaded cover art into something the UI can show.
 pub fn decode_art(bytes: &[u8]) -> Option<Arc<egui::ColorImage>> {
     let img = image::load_from_memory(bytes).ok()?.thumbnail(256, 256).to_rgba8();
@@ -294,16 +212,6 @@ pub fn decode_art(bytes: &[u8]) -> Option<Arc<egui::ColorImage>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn clips_dedupe_and_cap() {
-        let mut l = Live::default();
-        for i in 0..80 {
-            l.add_clip(format!("c{i}"));
-        }
-        l.add_clip("c50".into());
-        l.add_clip("  ".into());
-        assert_eq!((l.clips.len(), l.clips[0].as_str(), l.clips[1].as_str()), (50, "c50", "c79"));
-    }
     #[test]
     fn volume_toasts_collapse() {
         let mut l = Live::default();

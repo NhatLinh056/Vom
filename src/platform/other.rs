@@ -19,6 +19,4 @@ pub fn beep() {}
 pub fn protect(b: &[u8]) -> Option<Vec<u8>> { Some(b.to_vec()) }
 pub fn unprotect(b: &[u8]) -> Option<Vec<u8>> { Some(b.to_vec()) }
 pub fn copy_files(_: &[PathBuf]) -> bool { false }
-pub fn snip_ocr(h: &Hub) { h.answer(|| Err("Chỉ chạy trên Windows.".into())) }
 pub fn monitors() -> usize { 1 }
-pub fn cpu_load(sys: &mut sysinfo::System) -> f32 { sys.refresh_cpu_usage(); sys.global_cpu_usage() }

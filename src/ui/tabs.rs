@@ -50,13 +50,6 @@ fn entered(ui: &Ui, r: &egui::Response) -> bool {
     r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
 }
 
-fn bytes(n: u64) -> String {
-    const G: f64 = (1u64 << 30) as f64;
-    let n = n as f64;
-    let (v, u) = if n >= G { (n / G, "GB") } else if n >= G / 1024.0 { (n * 1024.0 / G, "MB") } else { (n / 1024.0, "KB") };
-    format!("{v:.1} {u}").replace('.', ",")
-}
-
 fn mmss(s: f64) -> String {
     let s = s.max(0.0) as u64;
     format!("{}:{:02}", s / 60, s % 60)
@@ -78,9 +71,7 @@ impl App {
             Tab::Today => self.today(ui, now),
             Tab::Timer => self.timer_tab(ui, now),
             Tab::Shelf => self.shelf(ui, now, frame),
-            Tab::Clips => self.clips(ui, now),
             Tab::Ask => self.ask(ui),
-            Tab::System => self.system(ui),
             Tab::Notes => self.notes(ui, now),
             Tab::Settings => self.settings(ui, now),
         }
@@ -539,44 +530,6 @@ impl App {
         }
     }
 
-    fn clips(&mut self, ui: &mut Ui, now: f64) {
-        ui.horizontal(|ui| {
-            input(ui, &mut self.clip_find, "Tìm", 130.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Xóa lịch sử").on_hover_text("Mục đã ghim vẫn giữ").clicked() {
-                    self.hub.lock().clips.clear();
-                }
-                if ui.button("Chép chữ từ màn hình").on_hover_text("Khoanh một vùng, chữ trong đó vào clipboard").clicked() {
-                    platform::snip_ocr(&self.hub);
-                    (self.open, self.pinned) = (false, false);
-                }
-            });
-        });
-        ui.add_space(2.0);
-        let find = self.clip_find.to_lowercase();
-        let clips = self.hub.lock().clips.clone();
-        let all: Vec<(bool, String)> = self.data.pinned_clips.iter().map(|c| (true, c.clone())).chain(clips.into_iter().filter(|c| !self.data.pinned_clips.contains(c)).map(|c| (false, c))).filter(|c| find.is_empty() || c.1.to_lowercase().contains(&find)).collect();
-        if all.is_empty() {
-            note(ui, if !self.set.clipboard { "Lịch sử clipboard đang tắt trong Cài đặt." } else if find.is_empty() { "Chép gì đó, nó sẽ nằm ở đây. Lịch sử mất khi thoát app, trừ mục đã ghim." } else { "Không có mục nào khớp." });
-        }
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            for (i, (pinned, text)) in all.iter().enumerate() {
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, 25.0), Sense::click());
-                ui.painter().rect_filled(r, 7, if resp.hovered() { RAISED } else { PANEL });
-                let one: String = text.trim().chars().take(200).collect();
-                line(ui, r.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, &one, plain(12.5), SHELL, r.width() - 46.0);
-                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(4.0, 2.0))).id_salt(i).layout(Layout::right_to_left(Align::Center)));
-                if icon_button(&mut c, Icon::Pin, 20.0, if *pinned { "Bỏ ghim" } else { "Ghim lại" }, *pinned).clicked() {
-                    if *pinned { self.data.pinned_clips.retain(|x| x != text) } else { self.data.pinned_clips.insert(0, text.clone()) }
-                    self.touch(now);
-                } else if resp.on_hover_text("Bấm để chép lại").clicked() {
-                    ui.ctx().copy_text(text.clone());
-                    self.hub.lock().toast(Toast::Info { title: "Đã chép".into(), detail: String::new() });
-                }
-            }
-        });
-    }
-
     fn ask(&mut self, ui: &mut Ui) {
         let r = input(ui, &mut self.ask_in, "Phép tính, 100 usd sang vnd, tên app, câu hỏi", 412.0);
         if std::mem::take(&mut self.focus_input) {
@@ -587,8 +540,9 @@ impl App {
         let money = calc::currency(&q);
         let low = q.to_lowercase();
         let apps: Vec<(String, PathBuf)> = if low.len() < 2 || math.is_some() { vec![] } else {
+            self.hub.find_apps();
             let l = self.hub.lock();
-            let mut v: Vec<_> = l.apps.iter().filter(|a| a.0.to_lowercase().contains(&low)).cloned().collect();
+            let mut v: Vec<_> = l.apps.iter().flatten().filter(|a| a.0.to_lowercase().contains(&low)).cloned().collect();
             v.sort_by_key(|a| (!a.0.to_lowercase().starts_with(&low), a.0.len()));
             v.truncate(4);
             v
@@ -649,44 +603,6 @@ impl App {
                 Err(e) => { ui.label(RichText::new(e).color(RED)); }
             });
         }
-    }
-
-    fn system(&mut self, ui: &mut Ui) {
-        let l = self.hub.lock();
-        let s = &l.stats;
-        fields(ui, &[196.0, 216.0], 16.0, |i, ui| {
-            if i == 0 {
-                let (r, _) = ui.allocate_exact_size(vec2(196.0, 46.0), Sense::hover());
-                ui.painter().rect_filled(r, 8, PANEL);
-                let pts: Vec<_> = s.cpu_hist.iter().enumerate().map(|(i, v)| pos2(r.right() - 6.0 - (s.cpu_hist.len() - 1 - i) as f32 * 184.0 / 59.0, r.bottom() - 5.0 - v.clamp(0.0, 100.0) / 100.0 * 26.0)).collect();
-                if pts.len() > 1 {
-                    ui.painter().line(pts, Stroke::new(1.5_f32, GOLD));
-                }
-                line(ui, r.left_top() + vec2(8.0, 9.0), Align2::LEFT_CENTER, &format!("CPU {:.0}%", s.cpu), strong(11.0), SHELL, 100.0);
-                ui.add_space(2.0);
-                for (name, used, total) in [("RAM", s.ram_used, s.ram_total), ("Ổ đĩa", s.disk_total - s.disk_free.min(s.disk_total), s.disk_total)].into_iter().filter(|x| x.2 > 0) {
-                    let f = used as f32 / total as f32;
-                    let (r, resp) = ui.allocate_exact_size(vec2(196.0, 17.0), Sense::hover());
-                    line(ui, r.left_center(), Align2::LEFT_CENTER, name, strong(11.5), SHELL, 50.0);
-                    bar(ui, Rect::from_min_max(pos2(r.left() + 44.0, r.center().y - 2.5), pos2(r.right() - 38.0, r.center().y + 2.5)), f, if f > 0.9 { RED } else { GOLD });
-                    line(ui, r.right_center(), Align2::RIGHT_CENTER, &format!("{:.0}%", f * 100.0), plain(11.5), DIM, 36.0);
-                    resp.on_hover_text(format!("{} / {}", bytes(used), bytes(total)));
-                }
-                row(ui, &format!("Tải {}/s, gửi {}/s", bytes(s.down), bytes(s.up)), plain(11.5), DIM);
-            } else {
-                for (n, c, m) in s.top.iter().take(4) {
-                    let (r, _) = ui.allocate_exact_size(vec2(216.0, 16.0), Sense::hover());
-                    line(ui, r.left_center(), Align2::LEFT_CENTER, n, plain(12.0), SHELL, 100.0);
-                    line(ui, pos2(r.left() + 148.0, r.center().y), Align2::RIGHT_CENTER, &format!("{c:.1}%").replace('.', ","), plain(11.5), GOLD, 50.0);
-                    line(ui, r.right_center(), Align2::RIGHT_CENTER, &bytes(*m), plain(11.5), DIM, 66.0);
-                }
-                ui.add_space(4.0);
-                for (kind, who, c) in [("Micro", &l.mic, GOLD), ("Camera", &l.cam, GREEN)] {
-                    let on = !who.is_empty();
-                    row(ui, &if on { format!("{kind}: {} đang dùng", who.join(", ")) } else { format!("{kind} đang tắt") }, plain(12.0), if on { c } else { DIM });
-                }
-            }
-        });
     }
 
     fn notes(&mut self, ui: &mut Ui, now: f64) {
@@ -804,7 +720,7 @@ impl App {
             ui.columns(2, |c| {
                 let ui = &mut c[0];
                 let s = &mut self.set;
-                for (v, t) in [(&mut s.open_on_hover, "Rê chuột vào là mở"), (&mut s.hide_on_fullscreen, "Ẩn khi có app toàn màn hình"), (&mut s.popups, "Hiện âm lượng, sạc, tai nghe"), (&mut s.privacy_dots, "Chấm báo micro và camera"), (&mut s.clipboard, "Lưu lịch sử clipboard"), (&mut s.lyrics, "Tìm lời bài hát trên LRCLIB"), (&mut s.lyrics_in_notch, "Hiện câu đang hát trên notch")] {
+                for (v, t) in [(&mut s.open_on_hover, "Rê chuột vào là mở"), (&mut s.hide_on_fullscreen, "Ẩn khi có app toàn màn hình"), (&mut s.popups, "Hiện âm lượng, sạc, tai nghe"), (&mut s.privacy_dots, "Chấm báo micro và camera"), (&mut s.lyrics, "Tìm lời bài hát trên LRCLIB"), (&mut s.lyrics_in_notch, "Hiện câu đang hát trên notch")] {
                     dirty |= switch(ui, v, t);
                 }
                 if switch(ui, &mut s.autostart, "Chạy cùng Windows") {
@@ -874,9 +790,6 @@ impl App {
         if dirty {
             self.set_dirty = true;
             self.push_prefs();
-            if !self.set.clipboard {
-                self.hub.lock().clips.clear();
-            }
         }
     }
 }

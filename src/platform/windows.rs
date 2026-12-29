@@ -3,16 +3,15 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{path::{Path, PathBuf}, sync::mpsc, thread::sleep, time::{Duration, Instant}};
 use windows::{
     core::{w, PCWSTR, PWSTR},
-    Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
-    Media::{Control::{GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager, GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status}, Ocr::OcrEngine},
-    Storage::Streams::{DataReader, DataWriter},
+    Media::{Control::{GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager, GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status}},
+    Storage::Streams::DataReader,
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Foundation::*,
         Graphics::Gdi::*,
         Media::Audio::{eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator},
         Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
-        System::{Com::*, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::CF_HDROP, Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS}, Threading::{CreateMutexW, GetCurrentProcessId, GetSystemTimes}},
+        System::{Com::*, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::CF_HDROP, Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS}, Threading::{CreateMutexW, GetCurrentProcessId}},
         UI::{HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_OEM_3}, Shell::DROPFILES, WindowsAndMessaging::*},
     },
 };
@@ -153,7 +152,6 @@ pub fn start(hub: &Hub, rx: mpsc::Receiver<MediaCmd>) {
     });
     hub.go(audio_loop);
     hub.go(slow_loop);
-    hub.go(clipboard_loop);
     hub.go(hotkey_loop);
     hub.go(|h| {
         let _ = brightness_loop(&h);
@@ -444,35 +442,6 @@ fn hotkey_loop(h: Hub) {
 
 // ---------- clipboard ----------
 
-fn private_clip() -> bool {
-    // Password managers mark what they copy with this format.
-    unsafe {
-        let f = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
-        IsClipboardFormatAvailable(f).is_ok()
-    }
-}
-
-fn clipboard_loop(h: Hub) {
-    let mut last = unsafe { GetClipboardSequenceNumber() };
-    loop {
-        sleep(Duration::from_millis(400));
-        let n = unsafe { GetClipboardSequenceNumber() };
-        if n == last || !h.lock().watch_clipboard {
-            last = n;
-            continue;
-        }
-        last = n;
-        // Let the program that is copying finish first.
-        sleep(Duration::from_millis(60));
-        if private_clip() {
-            continue;
-        }
-        if let Ok(t) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
-            h.set(|l| l.add_clip(t));
-        }
-    }
-}
-
 /// Puts files on the clipboard so Ctrl+V in Explorer pastes them.
 pub fn copy_files(files: &[PathBuf]) -> bool {
     use std::os::windows::ffi::OsStrExt;
@@ -506,68 +475,7 @@ pub fn copy_files(files: &[PathBuf]) -> bool {
     }
 }
 
-// ---------- screen text (OCR) ----------
-
-/// Opens Windows' own snipping overlay, then reads the text in whatever was snipped. All offline.
-pub fn snip_ocr(h: &Hub) {
-    h.go(|h| {
-        init_com();
-        let before = unsafe { GetClipboardSequenceNumber() };
-        if open::that_detached("ms-screenclip:").is_err() {
-            return h.set(|l| l.toast(Toast::Info { title: "Không mở được công cụ chụp".into(), detail: String::new() }));
-        }
-        let begun = Instant::now();
-        while begun.elapsed() < Duration::from_secs(60) {
-            sleep(Duration::from_millis(250));
-            if unsafe { GetClipboardSequenceNumber() } == before {
-                continue;
-            }
-            sleep(Duration::from_millis(150));
-            let Ok(img) = arboard::Clipboard::new().and_then(|mut c| c.get_image()) else { continue };
-            let t = match recognize(img.width, img.height, &img.bytes) {
-                Ok(t) if !t.trim().is_empty() => {
-                    let ok = arboard::Clipboard::new().and_then(|mut c| c.set_text(t.clone())).is_ok();
-                    h.set(|l| l.add_clip(t.clone()));
-                    let first = t.lines().next().unwrap_or("").chars().take(40).collect();
-                    Toast::Info { title: if ok { "Đã chép chữ".into() } else { "Chữ nằm trong tab Clipboard".into() }, detail: first }
-                }
-                Ok(_) => Toast::Info { title: "Không thấy chữ nào".into(), detail: String::new() },
-                Err(_) => Toast::Info { title: "Windows chưa có gói nhận dạng chữ".into(), detail: String::new() },
-            };
-            return h.set(|l| l.toast(t));
-        }
-    });
-}
-
-fn recognize(w: usize, h: usize, rgba: &[u8]) -> Res<String> {
-    let bgra: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-    let dw = DataWriter::new()?;
-    dw.WriteBytes(&bgra)?;
-    let bmp = SoftwareBitmap::CreateCopyFromBuffer(&dw.DetachBuffer()?, BitmapPixelFormat::Bgra8, w as i32, h as i32)?;
-    let res = OcrEngine::TryCreateFromUserProfileLanguages()?.RecognizeAsync(&bmp)?.get()?;
-    let lines: Vec<String> = res.Lines()?.into_iter().filter_map(|l| l.Text().ok()).map(|t| t.to_string()).collect();
-    Ok(lines.join("\r\n"))
-}
-
 // ---------- small things ----------
-
-/// Whole-machine load since the last call. Read straight from the kernel: the performance-counter
-/// route is slow to start and breaks on machines whose counters are damaged.
-pub fn cpu_load(_: &mut sysinfo::System) -> f32 {
-    static LAST: std::sync::Mutex<(u64, u64)> = std::sync::Mutex::new((0, 0));
-    let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
-    if unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.is_err() {
-        return 0.0;
-    }
-    let n = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
-    // Kernel time already includes idle time.
-    let (idle, total) = (n(idle), n(kernel) + n(user));
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let (di, dt) = (idle.saturating_sub(last.0), total.saturating_sub(last.1));
-    let first = last.1 == 0;
-    *last = (idle, total);
-    if first || dt == 0 { 0.0 } else { (100.0 * (1.0 - di as f32 / dt as f32)).clamp(0.0, 100.0) }
-}
 
 pub fn apps() -> Vec<(String, PathBuf)> {
     fn walk(d: &Path, out: &mut Vec<(String, PathBuf)>, depth: u8) {

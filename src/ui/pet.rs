@@ -9,6 +9,9 @@ pub const DROP: f32 = 66.0;
 pub const REACH: f32 = 40.0;
 const R: f32 = 13.5;
 const THREAD: f32 = 17.0;
+/// How long the hello lasts, and when in it the lantern catches light.
+pub const HELLO: f32 = 6.5;
+const LIT: f32 = 1.25;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mood {
@@ -37,6 +40,9 @@ pub struct Pet {
     lids: f32,
     next_blink: f64,
     joy: f64,
+    hello: f64,
+    /// Turn about the thread. Half way round, the face is at the back.
+    spin: f32,
     sparks: Vec<Spark>,
     hook: Pos2,
     seed: u32,
@@ -45,7 +51,7 @@ pub struct Pet {
 impl Default for Pet {
     fn default() -> Self {
         let p = pos2(0.0, -60.0);
-        Self { pos: p, vel: Vec2::ZERO, out: 0.0, tail: [(p, p); 4], look: Vec2::ZERO, glow: 0.3, lids: 1.0, next_blink: 2.0, joy: -9.0, sparks: vec![], hook: p, seed: 7 }
+        Self { pos: p, vel: Vec2::ZERO, out: 0.0, tail: [(p, p); 4], look: Vec2::ZERO, glow: 0.3, lids: 1.0, next_blink: 2.0, joy: -9.0, hello: -99.0, spin: 0.0, sparks: vec![], hook: p, seed: 7 }
     }
 }
 
@@ -63,6 +69,13 @@ impl Pet {
             let (a, s) = (self.rand() * TAU, 35.0 + 60.0 * self.rand());
             self.sparks.push(Spark { at: self.pos, vel: vec2(a.cos(), a.sin() - 0.5) * s, life: 1.0 });
         }
+    }
+
+    pub fn greet(&mut self, now: f64) {
+        self.hello = now;
+    }
+    pub fn greeting(&self, now: f64) -> bool {
+        now - self.hello < HELLO as f64
     }
 
     /// Still enough that slow redraws won't show.
@@ -89,6 +102,13 @@ impl Pet {
             *b += carried;
         }
         let t = now as f32;
+        let hi = (now - self.hello) as f32;
+        let hello = (0.0..HELLO).contains(&hi);
+        if hello && hi >= LIT && hi - dt < LIT {
+            self.delight(now);
+            self.joy = now + 3.6;
+        }
+        self.spin = if hello { TAU * 3.0 * (1.0 - (1.0 - ((hi - LIT) / 2.0).clamp(0.0, 1.0)).powi(3)) } else { 0.0 };
         let steps = (dt / 0.002).ceil().max(1.0);
         let h = dt / steps;
         for i in 0..steps as u32 {
@@ -106,6 +126,8 @@ impl Pet {
             f.x -= (d.x.abs() - 7.0).max(0.0) * d.x.signum() * 420.0;
             let at = t + i as f32 * h;
             match mood {
+                // Waves with its whole body once the twirl slows.
+                _ if hello => f.x += (at * TAU * 0.95).sin() * 210.0 * ((hi - 2.6) / 0.5).clamp(0.0, 1.0) * ((HELLO - 0.6 - hi) / 0.8).clamp(0.0, 1.0),
                 // A nod to each side per beat, a small hop on it.
                 Mood::Music => f += vec2((at * TAU * 1.0).sin() * 105.0, -((at * TAU * 2.0).sin().max(0.0)).powi(6) * 520.0),
                 Mood::Alarm => f += vec2((at * 62.0).sin() * 3800.0, 0.0),
@@ -145,13 +167,16 @@ impl Pet {
         let slow = |k: f32| 1.0 - (-dt * k).exp();
         self.look += (aim - self.look) * slow(9.0);
         let light = match mood {
+            _ if hello && hi < LIT => 0.0,
+            _ if hello => 0.85 + 0.6 * (-(hi - LIT) * 2.5).exp(),
             Mood::Calm => 0.78 + 0.05 * (t * 1.7).sin(),
             Mood::Music => 0.72 + 0.28 * (t * TAU * 2.0).sin().max(0.0),
             Mood::Focus(left) => 0.3 + 0.65 * left,
             Mood::Alarm => 0.65 + 0.35 * (t * 16.0).sin(),
             Mood::Asleep => 0.2 + 0.06 * (t * 1.4).sin(),
         };
-        self.glow += (light - self.glow) * slow(7.0);
+        self.glow += (light - self.glow) * slow(if hello && hi > LIT { 22.0 } else { 7.0 });
+        let mood = if hello { if hi < LIT { Mood::Asleep } else { Mood::Calm } } else { mood };
         let open = if mood == Mood::Asleep || (now > self.next_blink && now < self.next_blink + 0.11) { 0.0 } else { 1.0 };
         if now > self.next_blink + 0.11 {
             self.next_blink = now + 1.6 + 3.5 * self.rand() as f64;
@@ -181,7 +206,7 @@ impl Pet {
         // Thin when stretched, plump when squashed.
         let pull = (((self.pos - hook).length() - THREAD - 4.3) / 34.0).clamp(-0.16, 0.16);
         let at = |x: f32, y: f32| self.pos + self.turn(hook, vec2(x * (1.0 - pull), y * (1.0 + pull)) * R);
-        let g = self.glow;
+        let g = self.glow.min(1.25);
         let mix = |a: Color32, b: Color32, k: f32| -> Color32 { egui::lerp(egui::Rgba::from(a)..=egui::Rgba::from(b), k.clamp(0.0, 1.0)).into() };
         let heart = mix(Color32::from_rgb(120, 46, 34), Color32::from_rgb(255, 214, 128), g);
         let skin = mix(Color32::from_rgb(74, 24, 22), Color32::from_rgb(222, 74, 46), 0.25 + 0.75 * g);
@@ -210,34 +235,42 @@ impl Pet {
         }
         p.add(m);
         p.add(Shape::closed_line(rim, Stroke::new(1.2_f32, skin)));
-        for u in [-0.62f32, 0.62] {
-            let rib = (0..=14).map(|i| (i as f32 / 14.0 - 0.5) * TAU * 0.5).map(|a| at(u * a.cos(), a.sin() * 0.86)).collect();
-            p.add(Shape::line(rib, Stroke::new(1.0_f32, ink.gamma_multiply(0.28))));
+        // The ribs and face ride round the paper; whatever is on the far side stays hidden.
+        for k in 0..4 {
+            let a = self.spin + (k as f32 + 0.5) * TAU / 4.0;
+            if a.cos() > 0.05 || self.spin == 0.0 && k == 0 {
+                let u = a.sin() * 0.88;
+                let rib = (0..=14).map(|i| (i as f32 / 14.0 - 0.5) * TAU * 0.5).map(|a| at(u * a.cos(), a.sin() * 0.86)).collect();
+                p.add(Shape::line(rib, Stroke::new(1.0_f32, ink.gamma_multiply(0.28))));
+            }
         }
         for (y, w) in [(-0.9, 0.46), (0.9, 0.38)] {
             p.line_segment([at(-w, y), at(w, y)], Stroke::new(3.2_f32, brass));
         }
 
-        let (lx, ly) = (self.look.x * 0.13, self.look.y * 0.1);
-        for side in [-1.0f32, 1.0] {
-            let c = (side * 0.35 + lx, -0.04 + ly);
-            if joy {
-                let arc = (0..=8).map(|i| std::f32::consts::PI * (1.0 + i as f32 / 8.0)).map(|a| at(c.0 + a.cos() * 0.15, c.1 + 0.06 + a.sin() * 0.17)).collect();
-                p.add(Shape::line(arc, Stroke::new(1.7_f32, ink)));
-            } else if self.lids < 0.25 {
-                let arc = (0..=8).map(|i| std::f32::consts::PI * i as f32 / 8.0).map(|a| at(c.0 + a.cos() * 0.14, c.1 + a.sin() * 0.08)).collect();
-                p.add(Shape::line(arc, Stroke::new(1.5_f32, ink)));
-            } else {
-                let eye = (0..18).map(|i| i as f32 / 18.0 * TAU).map(|a| at(c.0 + a.cos() * 0.125, c.1 + a.sin() * 0.19 * self.lids)).collect();
-                p.add(Shape::convex_polygon(eye, ink, Stroke::NONE));
-                p.circle_filled(at(c.0 + 0.04, c.1 - 0.08 * self.lids), 0.75, SHELL);
+        let (lx, ly) = (self.look.x * 0.13 + self.spin.sin() * 0.8, self.look.y * 0.1);
+        let wide = self.spin.cos();
+        if wide > 0.15 {
+            for side in [-1.0f32, 1.0] {
+                let c = (side * 0.35 * wide + lx, -0.04 + ly);
+                if joy {
+                    let arc = (0..=8).map(|i| std::f32::consts::PI * (1.0 + i as f32 / 8.0)).map(|a| at(c.0 + a.cos() * 0.15 * wide, c.1 + 0.06 + a.sin() * 0.17)).collect();
+                    p.add(Shape::line(arc, Stroke::new(1.7_f32, ink)));
+                } else if self.lids < 0.25 {
+                    let arc = (0..=8).map(|i| std::f32::consts::PI * i as f32 / 8.0).map(|a| at(c.0 + a.cos() * 0.14 * wide, c.1 + a.sin() * 0.08)).collect();
+                    p.add(Shape::line(arc, Stroke::new(1.5_f32, ink)));
+                } else {
+                    let eye = (0..18).map(|i| i as f32 / 18.0 * TAU).map(|a| at(c.0 + a.cos() * 0.125 * wide, c.1 + a.sin() * 0.19 * self.lids)).collect();
+                    p.add(Shape::convex_polygon(eye, ink, Stroke::NONE));
+                    p.circle_filled(at(c.0 + 0.04, c.1 - 0.08 * self.lids), 0.75, SHELL);
+                }
+                let cheek = at(side * 0.62 * wide + lx * 0.6, 0.24 + ly);
+                p.circle_filled(cheek, 1.9, Color32::from_rgb(255, 120, 96).gamma_multiply(0.5 * g));
             }
-            let cheek = at(side * 0.62 + lx * 0.6, 0.24 + ly);
-            p.circle_filled(cheek, 1.9, Color32::from_rgb(255, 120, 96).gamma_multiply(0.5 * g));
+            let (mw, mh) = if joy { (0.13, 0.17) } else { (0.08, 0.07) };
+            let mouth: Vec<Pos2> = (0..=8).map(|i| std::f32::consts::PI * i as f32 / 8.0).map(|a| at(lx + a.cos() * mw * wide, 0.2 + ly + a.sin() * mh)).collect();
+            p.add(if joy { Shape::convex_polygon(mouth, ink, Stroke::NONE) } else { Shape::line(mouth, Stroke::new(1.3_f32, ink)) });
         }
-        let (mw, mh) = if joy { (0.13, 0.17) } else { (0.08, 0.07) };
-        let mouth: Vec<Pos2> = (0..=8).map(|i| std::f32::consts::PI * i as f32 / 8.0).map(|a| at(lx + a.cos() * mw, 0.2 + ly + a.sin() * mh)).collect();
-        p.add(if joy { Shape::convex_polygon(mouth, ink, Stroke::NONE) } else { Shape::line(mouth, Stroke::new(1.3_f32, ink)) });
 
         for s in &self.sparks {
             let k = s.life.min(1.0);
@@ -300,6 +333,25 @@ mod tests {
             hook += vec2(9.0, 12.0);
             p.step(1.0 / 60.0, 3.0 + i as f64 / 60.0, hook, true, Mood::Calm, None, None);
             assert!(p.pos.y > hook.y + 5.0, "{:?} {hook:?}", p.pos);
+        }
+    }
+    #[test]
+    fn says_hello_once() {
+        for dt in [1.0 / 144.0, 1.0 / 60.0, 0.05] {
+            let mut p = Pet::default();
+            p.greet(1.0);
+            let (mut dark, mut bursts, mut had) = (1.0f32, 0, 0);
+            for i in 0..(9.0 / dt) as u32 {
+                let t = 1.0 + (i as f32 * dt) as f64;
+                p.step(dt, t, pos2(200.0, 100.0), p.greeting(t), Mood::Calm, None, None);
+                if (1.9..2.2).contains(&t) {
+                    dark = dark.min(p.glow);
+                }
+                bursts += (p.sparks.len() > had) as u32;
+                had = p.sparks.len();
+                assert!((p.pos.x - 200.0).abs() <= REACH - R + 0.1);
+            }
+            assert!(dark < 0.1 && bursts == 1 && p.out == 0.0 && p.spin == 0.0, "{dt} {dark} {bursts} {} {}", p.out, p.spin);
         }
     }
     #[test]

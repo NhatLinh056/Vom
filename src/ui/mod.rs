@@ -21,9 +21,7 @@ pub fn name_of(t: Tab) -> &'static str {
         Tab::Today => "Hôm nay",
         Tab::Timer => "Hẹn giờ",
         Tab::Shelf => "Kệ file",
-        Tab::Clips => "Clipboard",
         Tab::Ask => "Hỏi",
-        Tab::System => "Máy",
         Tab::Notes => "Ghi chú",
         Tab::Settings => "Cài đặt",
     }
@@ -36,9 +34,7 @@ pub fn icon_of(t: Tab) -> Icon {
         Tab::Today => Icon::Check,
         Tab::Timer => Icon::Clock,
         Tab::Shelf => Icon::Tray,
-        Tab::Clips => Icon::Clip,
         Tab::Ask => Icon::Spark,
-        Tab::System => Icon::Chip,
         Tab::Notes => Icon::Pencil,
         Tab::Settings => Icon::Gear,
     }
@@ -77,7 +73,6 @@ pub struct App {
     water_at: f64,
     task_in: String,
     ask_in: String,
-    clip_find: String,
     key_in: String,
     month: i32,
     focus_input: bool,
@@ -85,6 +80,9 @@ pub struct App {
     pet: Pet,
     pet_held: bool,
     pet_seen: f64,
+    /// When to say hello next: just after starting, and after the computer wakes from sleep.
+    greet_at: Option<f64>,
+    ticked: chrono::NaiveDateTime,
     /// Where the open panel wants the cover art, so it can fly there from the closed notch.
     cover_at: Cell<Option<Rect>>,
     cal_at: Option<f64>,
@@ -131,7 +129,6 @@ impl App {
             water_at: 0.0,
             task_in: String::new(),
             ask_in: String::new(),
-            clip_find: String::new(),
             key_in: String::new(),
             month: 0,
             focus_input: false,
@@ -139,6 +136,8 @@ impl App {
             pet: Pet::default(),
             pet_held: false,
             pet_seen: 0.0,
+            greet_at: None,
+            ticked: Local::now().naive_local(),
             cover_at: Cell::new(None),
             cal_at: None,
             cal_in: String::new(),
@@ -151,7 +150,14 @@ impl App {
         app.push_prefs();
         match demo {
             Some(dir) => app.demo = Some(Demo::fill(&mut app, dir)),
-            None => app.hub.start(rx),
+            None => {
+                app.hub.start(rx);
+                app.greet_at = Some(2.0);
+                // Each version is a new file; the start-up entry has to point at the one in use.
+                if app.set.autostart {
+                    platform::set_autostart(true);
+                }
+            }
         }
         app
     }
@@ -178,24 +184,18 @@ impl App {
             Tab::Timer => vec2(W, 160.0),
             Tab::Shelf if self.data.shelf.is_empty() => vec2(W, 128.0),
             Tab::Shelf => vec2(W, 72.0 + 36.0 * self.data.shelf.len().clamp(1, 4) as f32),
-            Tab::Clips => {
-                let n = self.data.pinned_clips.len() + self.hub.lock().clips.len();
-                vec2(W, 74.0 + 29.0 * n.clamp(1, 5) as f32)
-            }
             Tab::Ask => {
                 let l = self.hub.lock();
                 let h = if l.asking || l.answer.is_some() { 212.0 } else if self.ask_in.trim().is_empty() || crate::core::calc::eval(&self.ask_in).is_some() { 102.0 } else { 130.0 };
                 vec2(W, h)
             }
-            Tab::System => vec2(W, 174.0),
             Tab::Notes => vec2(W, 190.0),
             Tab::Settings => vec2(W, 268.0),
         }
     }
 
     fn push_prefs(&self) {
-        let mut l = self.hub.lock();
-        (l.watch_clipboard, l.want_lyrics) = (self.set.clipboard, self.set.lyrics);
+        self.hub.lock().want_lyrics = self.set.lyrics;
     }
 
     pub fn touch(&mut self, now: f64) {
@@ -231,6 +231,15 @@ impl App {
             self.hub.lock().toast(Toast::Alarm { title: title.into(), detail });
         }
         let wall = Local::now().naive_local();
+        // The notch never sleeps longer than a minute, so a bigger hole means the computer did.
+        if (wall - self.ticked).num_seconds() > 300 && self.demo.is_none() {
+            self.greet_at = Some(now + 1.5);
+        }
+        self.ticked = wall;
+        if self.greet_at.is_some_and(|t| now >= t) && self.warm >= 10 && !self.hub.lock().fullscreen {
+            self.greet_at = None;
+            self.greet(now);
+        }
         let mut rang = false;
         for t in self.data.tasks.iter_mut().filter(|t| !t.done && !t.reminded && t.due.is_some_and(|d| d <= wall)) {
             t.reminded = true;
@@ -280,6 +289,27 @@ impl App {
                     break;
                 }
             }
+        }
+    }
+
+    /// Đóm drops in unlit, catches light, twirls, and says what the day holds.
+    fn greet(&mut self, now: f64) {
+        if self.set.pet == PetWhen::Never {
+            return;
+        }
+        self.pet.greet(now);
+        if self.set.popups && self.toast.is_none() {
+            let wall = Local::now().naive_local();
+            let title = match wall.hour() { 4..=10 => "Chào buổi sáng", 11..=12 => "Chào buổi trưa", 13..=17 => "Chào buổi chiều", _ => "Chào buổi tối" };
+            let tasks = self.data.tasks.iter().filter(|t| !t.done && t.due.is_none_or(|d| d.date() <= wall.date())).count();
+            let events = self.hub.lock().events.iter().filter(|e| e.on(wall.date()) && e.end > wall).count();
+            let detail = match (tasks, events) {
+                (0, 0) => "Hôm nay chưa có việc nào".to_string(),
+                (t, 0) => format!("Hôm nay có {t} việc"),
+                (0, e) => format!("Hôm nay có {e} lịch hẹn"),
+                (t, e) => format!("Hôm nay có {t} việc và {e} lịch hẹn"),
+            };
+            self.toast = Some((Toast::Info { title: title.into(), detail }, now + pet::HELLO as f64 - 0.4));
         }
     }
 
@@ -363,12 +393,12 @@ impl App {
         }
     }
 
-    /// The line being sung and how many seconds ago it began.
     /// The cover art is between its closed and open places.
     pub fn flying(&self) -> bool {
         self.reveal > 0.0 && self.reveal < 1.0 && self.art.is_some() && self.timer.is_none() && self.toast.is_none() && matches!(self.tab, Tab::Home | Tab::Music) && self.playing()
     }
 
+    /// The line being sung and how many seconds ago it began.
     fn lyric_now(&self) -> Option<(String, f64)> {
         let l = self.hub.lock();
         if !self.set.lyrics_in_notch || !l.media.as_ref().is_some_and(|m| m.playing) {
@@ -528,6 +558,11 @@ impl eframe::App for App {
         [0.0; 4]
     }
 
+    /// Graphics cards allow huge textures and egui sizes its letter sheet by that; this is plenty.
+    fn raw_input_hook(&mut self, _: &Context, raw: &mut egui::RawInput) {
+        raw.max_texture_side = Some(2048);
+    }
+
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.set_dirty = true;
         self.data_dirty = Some(0.0);
@@ -609,7 +644,6 @@ impl eframe::App for App {
             self.win.place(self.set.monitor, WINDOW, hidden);
             self.placed = (now, hidden);
         }
-        self.hub.lock().want_stats = self.open && self.tab == Tab::System;
 
         let lyric = self.lyric_now();
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
@@ -649,7 +683,7 @@ impl eframe::App for App {
             // An alarm brings the pet out even while the notch is closed, unless it is hidden for good.
             let show = match self.set.pet {
                 PetWhen::Never => false,
-                PetWhen::Open => self.open || alarm,
+                PetWhen::Open => self.open || alarm || self.pet.greeting(now),
                 PetWhen::Always => true,
             } && !hidden;
             let mut grab = None;
@@ -665,7 +699,7 @@ impl eframe::App for App {
                     ctx.set_cursor_icon(if r.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
                 }
             }
-            if self.open || self.playing() {
+            if self.open || self.playing() || self.pet.greeting(now) {
                 self.pet_seen = now;
             }
             if show || self.pet.out > 0.0 {
@@ -755,6 +789,9 @@ impl App {
         if self.pet.out > 0.0 && !hidden {
             wait = wait.min(if !self.open && self.pet.resting() && now - self.pet_seen > 14.0 { 0.07 } else { 0.0 });
         }
+        if let Some(t) = self.greet_at {
+            wait = wait.min((t - now).max(0.1));
+        }
         if l.asking || l.lyrics_loading && self.open {
             wait = wait.min(0.1);
         }
@@ -771,11 +808,10 @@ struct Demo {
     asked: bool,
 }
 
-const SHOTS: [(&str, Option<Tab>); 14] = [
+const SHOTS: [(&str, Option<Tab>); 13] = [
     ("01-ranh", None), ("02-loi-nhac", None), ("03-am-luong", None), ("04-hen-gio", None),
     ("05-nha", Some(Tab::Home)), ("06-nhac", Some(Tab::Music)), ("07-hom-nay", Some(Tab::Today)), ("08-hen-gio", Some(Tab::Timer)),
-    ("09-ke-file", Some(Tab::Shelf)), ("10-clipboard", Some(Tab::Clips)), ("11-hoi", Some(Tab::Ask)), ("12-may", Some(Tab::System)),
-    ("13-ghi-chu", Some(Tab::Notes)), ("14-cai-dat", Some(Tab::Settings)),
+    ("09-ke-file", Some(Tab::Shelf)), ("10-hoi", Some(Tab::Ask)), ("11-ghi-chu", Some(Tab::Notes)), ("12-cai-dat", Some(Tab::Settings)), ("13-chao", None),
 ];
 
 impl Demo {
@@ -789,7 +825,6 @@ impl Demo {
         app.data.focus.insert(day, 75);
         app.data.notes = "Ý tưởng cho cuối tuần:\n- dọn lại góc làm việc\n- thử quán bún mới đầu ngõ".into();
         app.data.shelf = ["bao-cao-tuan.docx", "anh-san-pham.png", "hop-dong-ban-cuoi.pdf"].iter().map(|f| PathBuf::from("/tmp/demo").join(f)).collect();
-        app.data.pinned_clips = vec!["Số 12 ngõ 34, đường Hoa Sữa".into()];
         app.ask_in = "1250000 * 3 + 8%".into();
         let mut l = app.hub.lock();
         let px = (0..128 * 128).flat_map(|i| {
@@ -809,12 +844,6 @@ impl Demo {
         l.events = std::sync::Arc::new(vec![ev(-6, 9, 0, 60, "Giao ban", false), ev(0, 0, 0, 1440, "Sinh nhật Mai", true), ev(0, 19, 30, 60, "Học tiếng Nhật", false), ev(1, 9, 0, 60, "Giao ban", false), ev(2, 14, 0, 60, "Khám răng", false)]);
         l.power = Some(Power { percent: 78, plugged: true });
         l.mic = vec!["Zoom".into()];
-        let hist = (0..60).map(|i| 22.0 + 14.0 * (i as f32 * 0.35).sin() + 9.0 * (i as f32 * 0.9).cos()).collect();
-        l.stats = crate::live::Stats { cpu: 27.0, cpu_hist: hist, ram_used: 9_400 << 20, ram_total: 16 << 30, down: 3_400_000, up: 210_000, disk_free: 182 << 30, disk_total: 476 << 30,
-            top: [("chrome", 9.4, 2100u64), ("Code", 6.1, 1240), ("Zoom", 4.8, 610), ("explorer", 1.2, 190), ("vom", 0.2, 70)].iter().map(|x| (x.0.to_string(), x.1, x.2 << 20)).collect() };
-        for c in ["Cuộc họp dời sang 15:30 nhé", "https://example.com/tai-lieu", "SELECT * FROM don_hang WHERE ngay = '2026-12-29'"] {
-            l.add_clip(c.into());
-        }
         let d = |n: &str, c, a, b, r| (n.to_string(), c, a, b, r);
         l.weather = Some(crate::net::Weather { place: "Đà Nẵng".into(), temp: 24.0, feels: 26.0, humidity: 81.0, code: 2, days: vec![d("T3", 2, 21.0, 26.0, 20.0), d("T4", 61, 20.0, 24.0, 70.0), d("T5", 80, 20.0, 23.0, 65.0), d("T6", 3, 20.0, 25.0, 30.0), d("T7", 0, 21.0, 28.0, 5.0)] });
         drop(l);
@@ -859,7 +888,11 @@ impl App {
             if let Some(m) = &mut self.hub.lock().media {
                 m.playing = d.step != 0;
             }
-            self.hub.lock().mic = if d.step == 11 { vec!["Zoom".into()] } else { vec![] };
+            self.hub.lock().mic = vec![];
+            if d.step == 12 {
+                self.hub.lock().media = None;
+                self.greet(now - 2.4);
+            }
             self.set.pet = if d.step < 4 { PetWhen::Never } else { PetWhen::Always };
             self.toast = (d.step == 2).then_some((Toast::Volume { level: 0.62, muted: false }, now + 99.0));
             self.timer = (d.step == 3 || d.step == 7).then(|| Timer::start(Mode::Focus, 1500.0, now - 517.0));

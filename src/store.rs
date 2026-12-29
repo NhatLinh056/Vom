@@ -11,9 +11,7 @@ pub enum Tab {
     Today,
     Timer,
     Shelf,
-    Clips,
     Ask,
-    System,
     Notes,
     Settings,
 }
@@ -26,12 +24,13 @@ pub enum PetWhen {
 }
 
 /// Every tab a person can show, hide or move. Settings isn't here because it must stay reachable.
-pub const TABS: [Tab; 9] = [Tab::Home, Tab::Music, Tab::Today, Tab::Timer, Tab::Shelf, Tab::Clips, Tab::Ask, Tab::System, Tab::Notes];
+pub const TABS: [Tab; 7] = [Tab::Home, Tab::Music, Tab::Today, Tab::Timer, Tab::Shelf, Tab::Ask, Tab::Notes];
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// Order of the tab strip, and whether each tab shows.
+    #[serde(deserialize_with = "known_tabs")]
     pub tabs: Vec<(Tab, bool)>,
     pub pet: PetWhen,
     /// Private calendar links, sealed like the API key because anyone holding one can read the calendar.
@@ -41,7 +40,6 @@ pub struct Settings {
     pub hide_on_fullscreen: bool,
     pub lyrics: bool,
     pub lyrics_in_notch: bool,
-    pub clipboard: bool,
     pub popups: bool,
     pub privacy_dots: bool,
     pub autostart: bool,
@@ -55,6 +53,12 @@ pub struct Settings {
     pub ai_key_sealed: String,
 }
 
+/// Skips tabs this version doesn't have, so one dropped tab can't cost someone all their settings.
+fn known_tabs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(Tab, bool)>, D::Error> {
+    let all = Vec::<(serde_json::Value, bool)>::deserialize(d)?;
+    Ok(all.into_iter().filter_map(|(t, on)| Some((serde_json::from_value(t).ok()?, on))).collect())
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -66,7 +70,6 @@ impl Default for Settings {
             hide_on_fullscreen: true,
             lyrics: true,
             lyrics_in_notch: true,
-            clipboard: true,
             popups: true,
             privacy_dots: true,
             autostart: false,
@@ -126,6 +129,8 @@ pub struct Data {
     pub tasks: Vec<Task>,
     pub notes: String,
     pub shelf: Vec<PathBuf>,
+    /// From versions that had a clipboard tab. Kept so saving never erases what someone pinned.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pinned_clips: Vec<String>,
     pub water: BTreeMap<NaiveDate, u32>,
     pub focus: BTreeMap<NaiveDate, u32>,
@@ -188,7 +193,7 @@ mod tests {
     #[test]
     fn tab_list() {
         let mut s = Settings { tabs: vec![(Tab::Music, true), (Tab::Music, false), (Tab::Settings, true), (Tab::Home, false)], ..Default::default() }.tidy();
-        assert_eq!(s.tabs.len(), 9);
+        assert_eq!(s.tabs.len(), TABS.len());
         assert_eq!(s.tabs[..2], [(Tab::Music, true), (Tab::Home, false)]);
         assert!(s.move_tab(Tab::Home, 0) && !s.move_tab(Tab::Home, 0) && !s.move_tab(Tab::Home, 9));
         assert_eq!(s.tabs[0].0, Tab::Home);
@@ -199,7 +204,10 @@ mod tests {
         let none = Settings { tabs: TABS.map(|t| (t, false)).to_vec(), ..Default::default() }.tidy();
         assert_eq!(none.shown().count(), 1);
         // 0.1 files have no tab list at all.
-        assert_eq!(serde_json::from_str::<Settings>("{}").unwrap().tidy().shown().count(), 9);
+        assert_eq!(serde_json::from_str::<Settings>("{}").unwrap().tidy().shown().count(), TABS.len());
+        // 0.4 files name tabs that are gone; the rest of the file must survive them.
+        let old: Settings = serde_json::from_str(r#"{"tabs":[["Clips",true],["Notes",false],["System",true],["Home",true]],"clipboard":true,"city":"Huế"}"#).unwrap();
+        assert_eq!((old.tabs, old.city.as_str()), (vec![(Tab::Notes, false), (Tab::Home, true)], "Huế"));
     }
     #[test]
     fn round_trip_and_recovery() {

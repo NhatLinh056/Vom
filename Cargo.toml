@@ -1,6 +1,6 @@
 [package]
 name = "vom"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "Vòm: a notch for the top edge of Windows"
 
@@ -10,9 +10,8 @@ egui = "0.31.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
-sysinfo = { version = "0.33", default-features = false, features = ["system", "network", "disk"] }
 ureq = { version = "2.12", features = ["json"] }
-arboard = "3.4"
+memmap2 = "0.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
 open = "5"
 rrule = "0.14"
@@ -25,7 +24,7 @@ winreg = "0.55"
 wmi = "0.15"
 drag = "2"
 windows = { version = "0.61", features = [
-  "Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Control", "Media_Ocr",
+  "Foundation", "Foundation_Collections", "Media_Control",
   "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem",
   "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Power",
