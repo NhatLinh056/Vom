@@ -1,3 +1,4 @@
+use crate::core::clock::{Clock, Report};
 use crate::live::{decode_art, Hub, Media, MediaCmd, Power, Toast};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{path::{Path, PathBuf}, sync::mpsc, thread::sleep, time::{Duration, Instant}};
@@ -166,9 +167,13 @@ fn init_com() {
 
 fn media_loop(h: &Hub, rx: &mpsc::Receiver<MediaCmd>) -> Res<()> {
     let mgr = Manager::RequestAsync()?.get()?;
+    let (mut clock, start) = (Clock::default(), Instant::now());
+    let mut misses = 0;
     loop {
         let session = mgr.GetCurrentSession().ok();
-        match rx.recv_timeout(Duration::from_millis(600)) {
+        // Counting for the player is only as good as noticing the song change, so look more often then.
+        let every = if h.lock().counted { 200 } else { 600 };
+        match rx.recv_timeout(Duration::from_millis(every)) {
             Ok(cmd) => {
                 if let Some(s) = &session {
                     let _ = match cmd {
@@ -184,14 +189,21 @@ fn media_loop(h: &Hub, rx: &mpsc::Receiver<MediaCmd>) -> Res<()> {
             Err(_) => {}
         }
         let read = session.as_ref().and_then(|s| read_session(s).ok()).filter(|(m, _)| !m.title.is_empty());
+        // One failed look isn't the end of the song; starting over would lose the count and the lyrics.
+        misses = if read.is_some() { 0 } else { misses + 1 };
+        if (1..3).contains(&misses) && h.lock().media.is_some() {
+            continue;
+        }
         let (changed, visible) = {
             let mut l = h.lock();
             let old = l.media.clone();
             let id = |m: &Option<Media>| m.as_ref().map(|m| (m.title.clone(), m.artist.clone()));
             let new = read.as_ref().map(|r| r.0.clone());
             let changed = id(&old) != id(&new);
-            if let Some((_, pos)) = &read {
-                (l.pos, l.pos_at) = (*pos, Some(Instant::now()));
+            l.counted = false;
+            if let Some((m, r)) = &read {
+                (l.pos, l.counted) = clock.step(changed, m.playing, *r, start.elapsed().as_secs_f64());
+                l.pos_at = Some(Instant::now());
             }
             if changed {
                 l.art = None;
@@ -222,24 +234,19 @@ fn media_loop(h: &Hub, rx: &mpsc::Receiver<MediaCmd>) -> Res<()> {
     }
 }
 
-fn read_session(s: &Session) -> Res<(Media, f64)> {
+fn read_session(s: &Session) -> Res<(Media, Report)> {
     let p = s.TryGetMediaPropertiesAsync()?.get()?;
     let playing = s.GetPlaybackInfo()?.PlaybackStatus()? == Status::Playing;
     let t = s.GetTimelineProperties()?;
     let sec = |x: windows::Foundation::TimeSpan| x.Duration as f64 / 1e7;
     let dur = sec(t.EndTime()?) - sec(t.StartTime()?);
-    let mut pos = sec(t.Position()?);
-    if playing {
-        // Players report a position only now and then, stamped with when it was true.
-        let since_1601 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) + 11_644_473_600.0;
-        let age = since_1601 - t.LastUpdatedTime()?.UniversalTime as f64 / 1e7;
-        if (0.0..36_000.0).contains(&age) {
-            pos += age;
-        }
-    }
+    // Players report a position only now and then, stamped with when it was true.
+    let since_1601 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) + 11_644_473_600.0;
+    let age = since_1601 - t.LastUpdatedTime()?.UniversalTime as f64 / 1e7;
+    let report = Report { pos: sec(t.Position()?), dur, age: (-2.0..36_000.0).contains(&age).then_some(age.max(0.0)) };
     let app = s.SourceAppUserModelId()?.to_string();
     let app = app.rsplit(['!', '\\']).next().unwrap_or("").trim_end_matches(".exe").to_string();
-    Ok((Media { title: p.Title()?.to_string(), artist: p.Artist()?.to_string(), app, playing, dur }, pos))
+    Ok((Media { title: p.Title()?.to_string(), artist: p.Artist()?.to_string(), app, playing, dur }, report))
 }
 
 fn thumbnail(s: &Session) -> Res<Vec<u8>> {

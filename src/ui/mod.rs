@@ -70,6 +70,8 @@ pub struct App {
     task_in: String,
     month: i32,
     seek: Option<f32>,
+    /// Lines the person has scrolled the lyrics by, and when.
+    peek: (f32, f64),
     pet: Pet,
     pet_held: bool,
     pet_seen: f64,
@@ -123,6 +125,7 @@ impl App {
             task_in: String::new(),
             month: 0,
             seek: None,
+            peek: (0.0, -9.0),
             pet: Pet::default(),
             pet_held: false,
             pet_seen: 0.0,
@@ -387,7 +390,7 @@ impl App {
         if !self.set.lyrics_in_notch || !l.media.as_ref().is_some_and(|m| m.playing) {
             return None;
         }
-        let pos = l.position();
+        let pos = l.sung();
         lrc::current(&l.lyrics, pos).map(|i| (l.lyrics[i].text.clone(), pos - l.lyrics[i].at)).filter(|x| !x.0.is_empty())
     }
 
@@ -763,7 +766,7 @@ impl App {
         let l = self.hub.lock();
         if l.media.as_ref().is_some_and(|m| m.playing) && !hidden {
             // 30 a second for the closed notch's bars; the open lyrics need full speed only as a line changes.
-            let pos = l.position();
+            let pos = l.sung();
             let gliding = lrc::current(&l.lyrics, pos).is_some_and(|i| pos - l.lyrics[i].at < 0.4);
             wait = wait.min(if gliding { 0.0 } else if self.open { 0.1 } else { 0.033 });
         }
@@ -789,10 +792,10 @@ struct Demo {
     asked: bool,
 }
 
-const SHOTS: [(&str, Option<Tab>); 11] = [
+const SHOTS: [(&str, Option<Tab>); 12] = [
     ("01-ranh", None), ("02-loi-nhac", None), ("03-am-luong", None), ("04-hen-gio", None),
     ("05-nha", Some(Tab::Home)), ("06-nhac", Some(Tab::Music)), ("07-hom-nay", Some(Tab::Today)), ("08-hen-gio", Some(Tab::Timer)),
-    ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None),
+    ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)),
 ];
 
 impl Demo {
@@ -875,6 +878,12 @@ impl App {
             self.set.pet = if d.step < 4 { PetWhen::Never } else { PetWhen::Always };
             self.toast = (d.step == 2).then_some((Toast::Volume { level: 0.62, muted: false }, now + 99.0));
             self.timer = (d.step == 3 || d.step == 7).then(|| Timer::start(Mode::Focus, 1500.0, now - 517.0));
+        }
+        if d.step == 11 {
+            let mut l = self.hub.lock();
+            l.media = Some(Media { title: "Tên bài hát mẫu".into(), artist: "Nghệ sĩ mẫu".into(), app: "Demo".into(), playing: true, dur: 0.0 });
+            l.counted = true;
+            l.versions = vec![l.lyrics.clone(); 3];
         }
         if !d.asked && now - d.at.unwrap() > 0.8 {
             d.asked = true;

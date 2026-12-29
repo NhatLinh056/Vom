@@ -40,7 +40,14 @@ pub struct Live {
     pub art: Option<Arc<egui::ColorImage>>,
     /// Goes up with every new song, so late answers for an old one are dropped.
     pub song: u64,
+    /// The player doesn't report where it is, so `pos` is counted from when the song appeared.
+    pub counted: bool,
     pub lyrics: Vec<Line>,
+    /// Other timings found for this song, to swap in when the first is off.
+    pub versions: Vec<Vec<Line>>,
+    pub version: usize,
+    /// Seconds the person moved the lyrics by, for this song only.
+    pub nudge: f64,
     pub plain_lyrics: String,
     pub lyrics_loading: bool,
     pub volume: f32,
@@ -67,6 +74,16 @@ impl Live {
         let Some(m) = &self.media else { return 0.0 };
         let run = if m.playing { self.pos_at.map_or(0.0, |t| t.elapsed().as_secs_f64()) } else { 0.0 };
         if m.dur > 0.0 { (self.pos + run).min(m.dur) } else { self.pos + run }
+    }
+    /// Where the lyrics should be.
+    pub fn sung(&self) -> f64 {
+        self.position() + self.nudge
+    }
+    pub fn next_version(&mut self) {
+        if self.versions.len() > 1 {
+            self.version = (self.version + 1) % self.versions.len();
+            self.lyrics = self.versions[self.version].clone();
+        }
     }
     pub fn toast(&mut self, t: Toast) {
         // A volume drag sends dozens: only the latest matters.
@@ -111,6 +128,8 @@ impl Hub {
             let mut l = self.lock();
             l.song += 1;
             l.lyrics.clear();
+            l.versions.clear();
+            (l.version, l.nudge) = (0, 0.0);
             l.plain_lyrics.clear();
             let Some(m) = l.media.clone().filter(|m| l.want_lyrics && !m.title.is_empty()) else {
                 l.lyrics_loading = false;
@@ -130,7 +149,8 @@ impl Hub {
                 if l.song == id {
                     l.lyrics_loading = false;
                     if let Ok(x) = r {
-                        l.lyrics = x.synced;
+                        l.lyrics = x.versions.first().cloned().unwrap_or_default();
+                        l.versions = x.versions;
                         l.plain_lyrics = x.plain;
                     }
                 }
@@ -191,6 +211,17 @@ pub fn decode_art(bytes: &[u8]) -> Option<Arc<egui::ColorImage>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn swapping_lyrics() {
+        let one = |t: &str| vec![Line { at: 1.0, text: t.into() }];
+        let mut l = Live { versions: vec![one("mẫu a"), one("mẫu b")], ..Default::default() };
+        l.next_version();
+        assert_eq!(l.lyrics, one("mẫu b"));
+        l.next_version();
+        assert_eq!((l.version, &l.lyrics), (0, &one("mẫu a")));
+        l.nudge = -1.5;
+        assert_eq!(l.sung(), -1.5);
+    }
     #[test]
     fn volume_toasts_collapse() {
         let mut l = Live::default();

@@ -10,6 +10,10 @@ Trong Cài đặt: bấm một tab để ẩn hoặc hiện, kéo để đổi t
 
 Trên máy tính, mở Google Calendar > Cài đặt > chọn tên lịch > Tích hợp lịch > chép "Địa chỉ bí mật ở định dạng iCal", rồi dán vào Cài đặt của Vòm. Vòm chỉ đọc lịch, cập nhật 10 phút một lần và nhắc trước 10 phút. Ai có link này đều đọc được lịch, nên đừng gửi cho người khác; lỡ lộ thì bấm Đặt lại ngay trong trang đó của Google.
 
+## Lời bài hát
+
+Lời lấy từ LRCLIB và chạy theo vị trí mà app nhạc báo cho Windows. App nào không báo vị trí thì Vòm tự đếm từ lúc bài hiện ra. Lệch thì bấm vào câu đang hát (lăn chuột để tìm câu), chỉnh từng nửa giây, hoặc đổi sang bản lời khác.
+
 ## Đóm
 
 Chiếc đèn lồng nhỏ treo dưới notch, nhân vật vẽ riêng cho Vòm. Bấm để chọc, kéo để đung đưa. Trong Cài đặt chọn: khi mở notch, luôn treo, hoặc ẩn. Mỗi khi Vòm khởi động, hoặc máy vừa ngủ dậy, Đóm thả xuống, thắp sáng, xoay vòng và báo hôm nay có gì. Muốn có màn chào mỗi lần mở máy thì bật "Chạy cùng Windows".

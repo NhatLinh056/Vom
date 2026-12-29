@@ -202,14 +202,14 @@ impl App {
     }
 
     fn music(&mut self, ui: &mut Ui) {
-        let (m, pos, vol, muted, out) = {
+        let (m, pos, sung, vol, muted, out) = {
             let l = self.hub.lock();
-            (l.media.clone(), l.position(), l.volume, l.muted, l.output.clone())
+            (l.media.clone(), l.position(), l.sung(), l.volume, l.muted, l.output.clone())
         };
         let accent = self.accent();
         fields(ui, &[204.0, 208.0], 16.0, |i, ui| {
             if i == 1 {
-                return self.lyrics(ui, pos, accent);
+                return self.lyrics(ui, sung, accent);
             }
             ui.horizontal_top(|ui| {
                 self.cover(ui, 56.0);
@@ -234,6 +234,8 @@ impl App {
                     }
                     note(ui, &mmss(m.dur));
                 });
+            } else if m.is_some() {
+                self.lyric_tools(ui);
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -249,8 +251,28 @@ impl App {
         });
     }
 
+    /// Moves the lyrics when they and the voice disagree.
+    fn lyric_tools(&self, ui: &mut Ui) {
+        let mut l = self.hub.lock();
+        if l.lyrics.is_empty() {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            note(ui, "Lời");
+            for (by, t, why) in [(-0.5, "−0,5s", "Lời chạy trước giọng hát"), (0.5, "+0,5s", "Lời chạy sau giọng hát")] {
+                if ui.button(RichText::new(t).font(plain(11.0))).on_hover_text(why).clicked() {
+                    l.nudge += by;
+                }
+            }
+            if l.versions.len() > 1 && ui.button(RichText::new(format!("Bản {}/{}", l.version + 1, l.versions.len())).font(plain(11.0))).on_hover_text("Lời không đúng bản đang nghe thì thử bản khác").clicked() {
+                l.next_version();
+            }
+        });
+    }
+
     fn lyrics(&mut self, ui: &mut Ui, pos: f64, accent: Color32) {
-        let l = self.hub.lock();
+        let mut l = self.hub.lock();
         if l.media.is_none() {
             return;
         }
@@ -269,15 +291,38 @@ impl App {
         // Glide over the first third of a second of each line.
         let k = cur.map_or(0.0, |i| i as f32 - (1.0 - ((pos - l.lyrics[i].at) / 0.35).clamp(0.0, 1.0) as f32).powi(3));
         let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+        // Scroll to look around, press the line being sung to line the lyrics up with it.
+        let resp = ui.interact(area, ui.id().with("lyrics"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let now = ui.input(|i| i.time);
+        if resp.hovered() {
+            let by = ui.input(|i| i.smooth_scroll_delta.y);
+            if by != 0.0 {
+                let at = k + self.peek.0 - by / step / 2.0;
+                self.peek = (at.clamp(0.0, l.lyrics.len() as f32 - 1.0) - k, now);
+            }
+        }
+        if now - self.peek.1 > 3.0 {
+            self.peek.0 = 0.0;
+        }
+        let k = k + ui.ctx().animate_value_with_time(ui.id().with("peek"), self.peek.0, 0.12);
+        let row_y = |i: usize| area.top() + area.height() * 0.42 + (i as f32 - k) * step;
+        let over = resp.hover_pos().and_then(|m| (0..l.lyrics.len()).find(|i| (row_y(*i) - m.y).abs() <= step / 2.0));
+        if let (Some(i), true) = (over, resp.clicked()) {
+            l.nudge += l.lyrics[i].at - pos;
+            self.peek = (0.0, -9.0);
+        }
+        if let Some(i) = over.filter(|i| Some(*i) != cur) {
+            line(ui, pos2(area.right() - 2.0, row_y(i)), Align2::RIGHT_CENTER, "khớp câu này", plain(10.5), GOLD, 70.0);
+        }
         for (i, x) in l.lyrics.iter().enumerate() {
-            let y = area.top() + area.height() * 0.42 + (i as f32 - k) * step;
+            let y = row_y(i);
             if y < area.top() - step || y > area.bottom() + step {
                 continue;
             }
             let fade = (1.0 - ((y - area.center().y).abs() / (area.height() * 0.55)).powi(2)).clamp(0.0, 1.0);
-            let (f, c) = if Some(i) == cur { (strong(14.0), accent) } else { (plain(12.5), DIM) };
+            let (f, c) = if Some(i) == cur { (strong(14.0), accent) } else { (plain(12.5), if Some(i) == over { SHELL } else { DIM }) };
             let mut job = egui::text::LayoutJob::simple_singleline(if x.text.is_empty() { "· · ·".into() } else { x.text.clone() }, f, c.gamma_multiply(fade));
-            job.wrap = egui::text::TextWrapping::truncate_at_width(area.width());
+            job.wrap = egui::text::TextWrapping::truncate_at_width(area.width() - if Some(i) == over && over != cur { 78.0 } else { 0.0 });
             let g = p.layout_job(job);
             p.galley(pos2(area.left(), y - g.size().y / 2.0), g, c);
         }

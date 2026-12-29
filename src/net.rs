@@ -30,21 +30,63 @@ fn get(url: &str, q: &[(&str, &str)]) -> R<Value> {
 }
 
 pub struct Lyrics {
-    pub synced: Vec<Line>,
+    /// Best guess first; the others are different cuts or timings of the same song.
+    pub versions: Vec<Vec<Line>>,
     pub plain: String,
 }
 
 pub fn lyrics(title: &str, artist: &str, secs: f64) -> R<Lyrics> {
-    let v = get("https://lrclib.net/api/search", &[("track_name", title), ("artist_name", artist)])?;
-    let list = v.as_array().cloned().unwrap_or_default();
-    let gap = |x: &Value| if secs > 1.0 { (x["duration"].as_f64().unwrap_or(0.0) - secs).abs() } else { 0.0 };
-    // A different cut of the song would scroll out of step, so its timings don't count.
-    let synced = list.iter().filter(|x| x["syncedLyrics"].is_string() && gap(x) < 5.0).min_by(|a, b| gap(a).total_cmp(&gap(b)));
-    if let Some(x) = synced {
-        return Ok(Lyrics { synced: lrc::parse(x["syncedLyrics"].as_str().unwrap_or("")), plain: String::new() });
+    let ask = |t: &str, a: &str| get("https://lrclib.net/api/search", &[("track_name", t), ("artist_name", a)]).map(|v| v.as_array().cloned().unwrap_or_default());
+    let mut list = ask(title, artist)?;
+    let (t, a) = bare(title, artist);
+    if !list.iter().any(|x| x["syncedLyrics"].is_string()) && (t != title || a != artist) {
+        list.extend(ask(&t, &a).unwrap_or_default());
     }
     let plain = list.iter().find_map(|x| x["plainLyrics"].as_str()).unwrap_or("").to_string();
-    Ok(Lyrics { synced: vec![], plain })
+    let versions = pick(&list, secs).into_iter().map(|x| lrc::parse(x["syncedLyrics"].as_str().unwrap_or(""))).filter(|l| !l.is_empty()).collect();
+    Ok(Lyrics { versions, plain })
+}
+
+/// The song's name without what video sites and their apps add to it.
+fn bare(title: &str, artist: &str) -> (String, String) {
+    let mut t = title.to_string();
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        let mut from = 0;
+        while let Some(i) = t[from..].find(open).map(|i| i + from) {
+            let Some(j) = t[i..].find(close).map(|j| i + j + 1) else { break };
+            let inside = t[i..j].to_lowercase();
+            if ["official", "video", "audio", "lyric", "visualizer", "m/v", "(mv)", "[mv]", "(hd)", "[hd]", "4k"].iter().any(|w| inside.contains(w)) {
+                t.replace_range(i..j, "");
+            } else {
+                from = j;
+            }
+        }
+    }
+    let a = artist.trim_end_matches(" - Topic");
+    let a = [", ", " & ", " x ", " feat. ", " ft. "].iter().filter_map(|s| a.find(s)).min().map_or(a, |i| &a[..i]);
+    (t.split_whitespace().collect::<Vec<_>>().join(" "), a.trim().to_string())
+}
+
+/// Timed lyrics worth trying, best first. With a known length, other cuts would scroll out of step and
+/// are dropped. Without one, the length most entries agree on is likeliest, and each other cut gets one place.
+fn pick(list: &[Value], secs: f64) -> Vec<&Value> {
+    let dur = |x: &Value| x["duration"].as_f64().unwrap_or(0.0);
+    let mut v: Vec<&Value> = list.iter().filter(|x| x["syncedLyrics"].is_string()).collect();
+    if secs > 1.0 {
+        v.retain(|x| (dur(x) - secs).abs() < 5.0);
+        v.sort_by(|a, b| (dur(a) - secs).abs().total_cmp(&(dur(b) - secs).abs()));
+    } else {
+        let votes = |x: &Value| list.iter().filter(|y| (dur(y) - dur(x)).abs() <= 2.0).count();
+        v.sort_by_key(|x| std::cmp::Reverse(votes(x)));
+    }
+    let mut out: Vec<&Value> = vec![];
+    for x in v {
+        if !out.iter().any(|o| o["syncedLyrics"] == x["syncedLyrics"] || secs <= 1.0 && (dur(o) - dur(x)).abs() <= 2.0) {
+            out.push(x);
+        }
+    }
+    out.truncate(6);
+    out
 }
 
 #[derive(Clone, Debug)]
@@ -128,6 +170,22 @@ pub fn calendar_link(s: &str) -> R<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lyric_versions() {
+        let x = |id: i32, d: f64, timed: bool| serde_json::json!({"id": id, "duration": d, "syncedLyrics": timed.then(|| format!("[00:01.00] dòng mẫu {id}"))});
+        let list = [x(1, 300.0, true), x(2, 201.0, true), x(3, 200.0, true), x(4, 200.0, false), x(5, 203.0, true)];
+        let ids = |secs| pick(&list, secs).iter().map(|x| x["id"].as_i64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(ids(203.0), [5, 2, 3]);
+        // Length unknown: the odd one out comes last, near-twins take one place.
+        assert_eq!(ids(0.0), [2, 1]);
+        assert!(ids(90.0).is_empty() && pick(&[], 0.0).is_empty());
+    }
+    #[test]
+    fn video_titles() {
+        assert_eq!(bare("Bài mẫu (Official Music Video) [4K]", "Ca sĩ A, Ca sĩ B"), ("Bài mẫu".into(), "Ca sĩ A".into()));
+        assert_eq!(bare("Bài mẫu (Acoustic) (Lyric Video)", "Ca sĩ A - Topic"), ("Bài mẫu (Acoustic)".into(), "Ca sĩ A".into()));
+        assert_eq!(bare("Dở (dang", "A"), ("Dở (dang".into(), "A".into()));
+    }
     #[test]
     fn calendar_links() {
         assert_eq!(calendar_link(" webcal://example.com/a.ics ").as_deref(), Ok("https://example.com/a.ics"));
