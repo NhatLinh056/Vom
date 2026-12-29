@@ -167,6 +167,18 @@ pub fn calendar_link(s: &str) -> R<String> {
     Ok(s)
 }
 
+/// Looks at copied text for Google's private calendar link. Anything else is none of our business.
+pub fn copied_link(s: &str) -> Option<R<String>> {
+    let s = s.trim();
+    if !s.starts_with("https://calendar.google.com/calendar/ical/") || !s.ends_with(".ics") || s.contains(char::is_whitespace) {
+        return None;
+    }
+    if s.contains("/public/") {
+        return Some(Err("Đó là địa chỉ công khai, kéo xuống thêm một mục nữa.".into()));
+    }
+    Some(Ok(s.into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +202,12 @@ mod tests {
     fn calendar_links() {
         assert_eq!(calendar_link(" webcal://example.com/a.ics ").as_deref(), Ok("https://example.com/a.ics"));
         assert!(calendar_link("https://calendar.google.com/calendar/ical/x/private-y/basic.ics").is_ok());
+        let private = "https://calendar.google.com/calendar/ical/x%40gmail.com/private-y/basic.ics";
+        assert_eq!(copied_link(&format!(" {private}\r\n")), Some(Ok(private.into())));
+        assert!(copied_link("https://calendar.google.com/calendar/ical/x/public/basic.ics").unwrap().is_err());
+        for other in ["", "mật khẩu", "https://example.com/a.ics", "xem https://calendar.google.com/calendar/ical/x/private-y/basic.ics nhé"] {
+            assert_eq!(copied_link(other), None);
+        }
         for bad in ["", "http://example.com/a.ics", "https://calendar.google.com/calendar/u/0/r", "xin chào"] {
             assert!(calendar_link(bad).is_err(), "{bad}");
         }

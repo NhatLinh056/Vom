@@ -8,19 +8,19 @@ Trong Cài đặt: bấm một tab để ẩn hoặc hiện, kéo để đổi t
 
 ## Lịch Google
 
-Cách đầy đủ là đăng nhập: xem lịch gần như tức thì (5 giây một lần) và thêm sự kiện bằng cách gõ ở tab Hôm nay, ví dụ "mai 9h-10h30 họp nhóm".
+Trong Cài đặt bấm "Kết nối Google Calendar". Trang cài đặt lịch của Google mở ra:
 
-1. Trong Cài đặt của Vòm, bấm "Tạo" ở dòng Google Calendar. Trang của Google mở ra: tạo dự án, chọn Desktop app, bấm Continue.
-2. Tải file JSON về, kéo file đó vào trang Cài đặt của Vòm.
-3. Bấm "Đăng nhập Google" và cho phép cả hai quyền về lịch.
+1. Cột bên trái: bấm vào tên lịch muốn nối.
+2. Kéo gần cuối trang, tìm "Địa chỉ bí mật ở định dạng iCal".
+3. Bấm nút sao chép. Vòm thấy link và tự nối.
 
-Client secret và mã đăng nhập được Windows mã hóa. Bấm "Đăng xuất" thì Vòm báo Google hủy mã.
+Vòm chỉ xem bộ nhớ tạm trong lúc chờ (tối đa 5 phút, bấm Hủy là dừng) và chỉ giữ lại link lịch Google. Lịch cập nhật mỗi phút và mỗi khi mở notch (lịch quá lớn hoặc đang lỗi mạng thì 5 phút), nhắc trước 10 phút. Ai có link này đều đọc được lịch, nên đừng gửi cho người khác; lỡ lộ thì bấm Đặt lại ngay trong trang đó của Google.
 
-Cách đơn giản, không đăng nhập, chỉ xem: Trên máy tính, mở Google Calendar > Cài đặt > chọn tên lịch > Tích hợp lịch > chép "Địa chỉ bí mật ở định dạng iCal", rồi dán vào Cài đặt của Vòm. Vòm chỉ đọc lịch, cập nhật mỗi phút và mỗi khi mở notch (lịch quá lớn hoặc đang lỗi mạng thì 5 phút) và nhắc trước 10 phút. Ai có link này đều đọc được lịch, nên đừng gửi cho người khác; lỡ lộ thì bấm Đặt lại ngay trong trang đó của Google.
+Nâng cao, để thêm sự kiện bằng cách gõ ở tab Hôm nay và cập nhật 5 giây một lần: bấm dòng "Nâng cao", rồi "Tạo" (trang Google Cloud: tạo dự án, chọn Desktop app), kéo file JSON tải về vào Cài đặt, bấm "Đăng nhập Google". Client secret và mã đăng nhập được Windows mã hóa; "Đăng xuất" thì Vòm báo Google hủy mã.
 
 ## Lời bài hát
 
-Lời lấy từ LRCLIB và chạy theo vị trí mà app nhạc báo cho Windows. App nào không báo vị trí thì Vòm tự đếm từ lúc bài hiện ra. Lệch thì bấm vào câu đang hát (lăn chuột để tìm câu), chỉnh từng nửa giây, hoặc đổi sang bản lời khác.
+Lời lấy từ LRCLIB và chạy theo vị trí mà app nhạc báo cho Windows. App nào không báo vị trí thì Vòm tự đếm từ lúc bài hiện ra. Lệch thì bấm vào câu đang hát (lăn chuột để tìm câu) hoặc đổi sang bản lời khác.
 
 ## Đóm
 

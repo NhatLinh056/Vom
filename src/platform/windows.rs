@@ -9,13 +9,15 @@ use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Foundation::*,
-        Graphics::Gdi::*,
-        Media::Audio::{eConsole, eRender, Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, IMMDeviceEnumerator, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA},
+        Graphics::{Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO}, Gdi::*},
+        Media::Audio::{eConsole, eRender, Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE, AUDIO_VOLUME_NOTIFICATION_DATA},
         Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
-        System::{Com::{StructuredStorage::PROPVARIANT, *}, Variant::VT_LPWSTR, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::CF_HDROP, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, SystemServices::GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
+        System::{Com::{StructuredStorage::PROPVARIANT, *}, Variant::VT_LPWSTR, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::{CF_HDROP, CF_UNICODETEXT}, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, Performance::{QueryPerformanceCounter, QueryPerformanceFrequency}, SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS}, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
         UI::{HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_OEM_3}, Shell::DROPFILES, WindowsAndMessaging::*},
     },
 };
+
+use std::sync::atomic::Ordering;
 
 type Res<T> = windows::core::Result<T>;
 
@@ -26,6 +28,14 @@ pub struct Window {
     placed: Option<(usize, i32, i32, bool, Instant)>,
     shape: Vec<(i32, i32)>,
     _tray: Option<tray_icon::TrayIcon>,
+}
+
+static NOTCH: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Counts only the part of the window that is cut out, and not when something else lies on top.
+fn cursor_on(hwnd: HWND) -> bool {
+    let mut p = POINT::default();
+    unsafe { !hwnd.is_invalid() && GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == hwnd }
 }
 
 /// The notch is never the window in use, so Windows 11 may run it on slow cores with coarse timers.
@@ -45,6 +55,7 @@ impl Window {
             _ => HWND::default(),
         };
         smooth();
+        NOTCH.store(hwnd.0 as isize, Ordering::Relaxed);
         Self { hwnd, placed: None, shape: vec![], _tray: tray(hub) }
     }
 
@@ -68,6 +79,30 @@ impl Window {
         }
     }
 
+    /// Waits for the screen to be `every` refreshes further on. Gives how long ago that refresh was and
+    /// the time between two, in seconds, so motion can be drawn for the exact moment.
+    pub fn next_frame(&mut self, every: u32, last: Instant) -> Option<(f64, f64)> {
+        unsafe {
+            let mut flushed = true;
+            for _ in 0..every {
+                flushed &= DwmFlush().is_ok();
+            }
+            let mut t = DWM_TIMING_INFO { cbSize: size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
+            let (mut now, mut hz) = (0i64, 0i64);
+            let timed = DwmGetCompositionTimingInfo(HWND::default(), &mut t).is_ok() && QueryPerformanceFrequency(&mut hz).is_ok() && hz > 0;
+            let period = Some(t.qpcRefreshPeriod as f64 / hz.max(1) as f64).filter(|p| timed && (0.002..0.05).contains(p));
+            // With the screen off or no compositor the wait returns at once; don't spin.
+            let least = Duration::from_secs_f64(period.unwrap_or(1.0 / 60.0) * every as f64 * 0.5);
+            if last.elapsed() < least {
+                sleep((least * 2).saturating_sub(last.elapsed()));
+                flushed = false;
+            }
+            let period = period.filter(|_| flushed)?;
+            QueryPerformanceCounter(&mut now).ok()?;
+            Some((crate::core::clock::since_refresh((now - t.qpcVBlank as i64) as f64 / hz as f64, period), period))
+        }
+    }
+
     /// Where the cursor is right now, in window points, wherever on the screens that may be.
     /// Windows' own "mouse left" message can wait behind a steady stream of repaints.
     pub fn cursor(&self, ppp: f32) -> Option<egui::Pos2> {
@@ -77,6 +112,11 @@ impl Window {
             GetWindowRect(self.hwnd, &mut r).ok()?;
         }
         Some(egui::pos2((p.x - r.left) as f32 / ppp, (p.y - r.top) as f32 / ppp))
+    }
+
+    /// Whether the cursor is on the notch itself, by asking rather than waiting to be told.
+    pub fn touched(&self) -> bool {
+        cursor_on(self.hwnd)
     }
 
     /// Cuts the window to the notch outline; clicks outside it reach whatever is underneath.
@@ -176,7 +216,7 @@ pub fn start(hub: &Hub, rx: mpsc::Receiver<MediaCmd>, audio: mpsc::Receiver<Audi
     hub.go(move |h| audio_loop(h, audio));
     hub.go(slow_loop);
     hub.go(hotkey_loop);
-    watch_brightness(hub);
+    watch_power(hub);
     hub.go(|h| {
         let _ = brightness_loop(&h);
     });
@@ -302,6 +342,23 @@ impl IAudioEndpointVolumeCallback_Impl for Listener_Impl {
     }
 }
 
+/// Hears at once when headphones are plugged in or a speaker connects.
+#[implement(IMMNotificationClient)]
+struct Plugs(mpsc::Sender<AudioCmd>);
+
+impl IMMNotificationClient_Impl for Plugs_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Res<()> { Ok(()) }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> Res<()> { Ok(()) }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> Res<()> { Ok(()) }
+    fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _: &PCWSTR) -> Res<()> {
+        if flow == eRender && role == eConsole {
+            let _ = self.0.send(AudioCmd::Moved);
+        }
+        Ok(())
+    }
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Res<()> { Ok(()) }
+}
+
 struct Output {
     id: String,
     vol: IAudioEndpointVolume,
@@ -352,13 +409,16 @@ fn audio_loop(h: Hub, rx: mpsc::Receiver<AudioCmd>) {
         }
     };
     let mut cur: Option<Output> = None;
+    let plugs: IMMNotificationClient = Plugs(h.audio_tx.clone()).into();
+    let _ = unsafe { en.RegisterEndpointNotificationCallback(&plugs) };
     let (mut checked, mut sent): (Option<Instant>, Option<Instant>) = (None, None);
+    let mut started = false;
     loop {
         if checked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
             match output(&en, &h, cur.as_ref()) {
                 Ok(Some((new, name))) => {
                     let mut l = h.lock();
-                    if checked.is_some() {
+                    if std::mem::replace(&mut started, true) {
                         l.toast(Toast::Info { title: "Đang phát ra".into(), detail: name.clone() });
                     }
                     (l.output, l.volume_known) = (name, false);
@@ -380,7 +440,7 @@ fn audio_loop(h: Hub, rx: mpsc::Receiver<AudioCmd>) {
                 }
             }
         }
-        let (mut level, mut flips) = (None, 0);
+        let (mut level, mut flips, mut moved) = (None, 0, false);
         match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(first) => {
                 // A drag sends more than an output can follow; only where it is now matters.
@@ -388,7 +448,13 @@ fn audio_loop(h: Hub, rx: mpsc::Receiver<AudioCmd>) {
                     match c {
                         AudioCmd::Volume(v) => level = Some(v),
                         AudioCmd::FlipMute => flips += 1,
+                        AudioCmd::Moved => moved = true,
                     }
+                }
+                if moved {
+                    // Bluetooth headphones switch twice in a row; name only where it ends up.
+                    sleep(Duration::from_millis(120));
+                    checked = None;
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -415,13 +481,19 @@ fn slow_loop(h: Hub) {
     let mut last_power: Option<Power> = None;
     let mut warned = false;
     let mut tick = 0u32;
+    let (tx, nudge) = mpsc::channel();
+    let _ = CHARGER.set(tx);
+    let mut was_on = false;
     loop {
         let full = fullscreen();
         let now = monitor_list();
         if !now.is_empty() {
             *SCREENS.lock().unwrap_or_else(|e| e.into_inner()) = now;
         }
-        let mut wake = false;
+        // Mouse messages can go missing around a change of outline; this makes sure the notch still opens.
+        let on = cursor_on(HWND(NOTCH.load(Ordering::Relaxed) as _));
+        let mut wake = on != was_on;
+        was_on = on;
         if tick % 4 == 0 {
             let (mic, cam) = (in_use("microphone"), in_use("webcam"));
             let p = power();
@@ -451,9 +523,14 @@ fn slow_loop(h: Hub) {
             h.ctx.request_repaint();
         }
         tick += 1;
-        sleep(Duration::from_millis(500));
+        if nudge.recv_timeout(Duration::from_millis(500)).is_ok() {
+            tick = 0;
+        }
     }
 }
+
+/// Wakes `slow_loop` when the charger goes in or out.
+static CHARGER: std::sync::OnceLock<mpsc::Sender<()>> = std::sync::OnceLock::new();
 
 fn power() -> Option<Power> {
     let mut s = SYSTEM_POWER_STATUS::default();
@@ -501,10 +578,13 @@ fn in_use(kind: &str) -> Vec<String> {
 }
 
 /// Power management hears of brightness sooner than the monitor's own event below, but not on every machine.
-fn watch_brightness(hub: &Hub) {
+fn watch_power(hub: &Hub) {
     unsafe extern "system" fn told(hub: *const core::ffi::c_void, kind: u32, data: *const core::ffi::c_void) -> u32 {
         if kind == PBT_POWERSETTINGCHANGE && !hub.is_null() && !data.is_null() {
             let (h, s) = (&*(hub as *const Hub), &*(data as *const POWERBROADCAST_SETTING));
+            if s.PowerSetting == GUID_ACDC_POWER_SOURCE {
+                let _ = CHARGER.get().map(|c| c.send(()));
+            }
             if s.PowerSetting == GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS && s.DataLength >= 4 {
                 let b = (s.Data.as_ptr() as *const u32).read_unaligned();
                 if b <= 100 && h.lock().seen_brightness(b as f32 / 100.0, true) {
@@ -517,9 +597,11 @@ fn watch_brightness(hub: &Hub) {
     // Both live as long as the app.
     let hub = Box::leak(Box::new(hub.clone()));
     let to = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS { Callback: Some(told), Context: hub as *const Hub as *mut _ }));
-    let mut handle = std::ptr::null_mut();
-    unsafe {
-        let _ = PowerSettingRegisterNotification(&GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, DEVICE_NOTIFY_CALLBACK, HANDLE(to as *mut _ as _), &mut handle);
+    for what in [GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, GUID_ACDC_POWER_SOURCE] {
+        let mut handle = std::ptr::null_mut();
+        unsafe {
+            let _ = PowerSettingRegisterNotification(&what, DEVICE_NOTIFY_CALLBACK, HANDLE(to as *mut _ as _), &mut handle);
+        }
     }
 }
 
@@ -584,6 +666,28 @@ pub fn copy_files(files: &[PathBuf]) -> bool {
             let _ = GlobalFree(Some(mem));
         }
         ok
+    }
+}
+
+/// Text on the clipboard, if that is what is there.
+pub fn clipboard_text() -> Option<String> {
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let text = GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|h| {
+            let mem = HGLOBAL(h.0);
+            let p = GlobalLock(mem) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            // Never past the block, and never more than a link could need.
+            let max = (GlobalSize(mem) / 2).min(4096);
+            let s = std::slice::from_raw_parts(p, max);
+            let t = s.iter().position(|c| *c == 0).map(|n| String::from_utf16_lossy(&s[..n]));
+            let _ = GlobalUnlock(mem);
+            t
+        });
+        let _ = CloseClipboard();
+        text
     }
 }
 

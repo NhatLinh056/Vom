@@ -26,6 +26,7 @@ fn main() -> eframe::Result {
         .with_active(false)
         .with_drag_and_drop(true)
         .with_icon(icon);
-    let opts = eframe::NativeOptions { viewport: view, ..Default::default() };
+    // On Windows the app itself waits for the screen (`Window::next_frame`); waiting twice would halve the rate.
+    let opts = eframe::NativeOptions { viewport: view, vsync: cfg!(not(windows)), ..Default::default() };
     eframe::run_native("vom", opts, Box::new(|cc| Ok(Box::new(ui::App::new(cc, demo)))))
 }

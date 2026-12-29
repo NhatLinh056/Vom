@@ -646,7 +646,7 @@ impl App {
         let (has_id, has_secret) = (!self.set.google_id.is_empty(), !self.set.google_secret_sealed.is_empty());
         let mut bad = !say.is_empty();
         ui.horizontal(|ui| {
-            head(ui, "Google Calendar");
+            head(ui, "Thêm lịch từ Vòm");
             if on {
                 if ui.button("Đăng xuất").clicked() {
                     self.hub.google_stop();
@@ -681,7 +681,7 @@ impl App {
         if !self.client_note.is_empty() {
             (say, bad) = (self.client_note.clone(), true);
         } else if say.is_empty() {
-            say = if on { format!("Đã nối {cals} lịch, cập nhật 5 giây một lần. Thêm sự kiện ở tab Hôm nay.") } else { if has_id && has_secret { "Bấm đăng nhập, rồi cho phép trong trình duyệt." } else { "Bấm Tạo, tải file JSON về rồi kéo file đó vào đây." }.into() };
+            say = if on { format!("Đã nối {cals} lịch, cập nhật 5 giây một lần. Thêm sự kiện ở tab Hôm nay.") } else { if has_id && has_secret { "Bấm đăng nhập, rồi cho phép trong trình duyệt." } else { "Cần tạo mã riêng trên Google, mất vài phút: bấm Tạo, tải file JSON về, kéo vào đây." }.into() };
         }
         ui.horizontal(|ui| {
             ui.label(RichText::new(&say).font(plain(11.0)).color(if bad { RED } else { DIM }));
@@ -692,55 +692,98 @@ impl App {
         dirty
     }
 
+    /// One button to connect. Google's page opens, the person copies one link, and Vòm picks it up.
     fn calendar_setting(&mut self, ui: &mut Ui, now: f64) -> bool {
-        let mut dirty = self.google_setting(ui);
+        let mut dirty = false;
         let n = self.set.calendars.len();
-        if n == 0 && !self.set.google_token_sealed.is_empty() {
-            return dirty;
+        let (waiting, signed) = { let l = self.hub.lock(); (l.link_wait, l.google.is_some() || !self.set.google_token_sealed.is_empty()) };
+        if signed && n == 0 {
+            return self.google_setting(ui);
         }
-        ui.horizontal(|ui| {
-            head(ui, "Hoặc link lịch");
-            let r = ui.add(TextEdit::singleline(&mut self.cal_in).password(true).hint_text(RichText::new(if n == 0 { "Dán link iCal bí mật rồi Enter" } else { "Dán thêm link khác" }).color(DIM)).desired_width(160.0).margin(vec2(8.0, 3.0)));
-            if r.lost_focus() && !self.cal_in.trim().is_empty() {
-                match net::calendar_link(&self.cal_in) {
-                    Ok(u) => {
-                        let sealed = store::seal_key(&u);
-                        if sealed.is_empty() {
-                            self.cal_note = "Windows không mã hóa được link nên chưa lưu.".into();
-                        } else if !self.set.calendars.iter().any(|c| store::open_key(c).as_deref() == Some(&u)) {
-                            self.set.calendars.push(sealed);
-                            self.cal_note.clear();
-                            self.sync_calendar(now);
-                            dirty = true;
-                        }
-                    }
-                    Err(e) => self.cal_note = e,
+        let mut connect = false;
+        if waiting {
+            ui.horizontal(|ui| {
+                head(ui, "Nối Google Calendar");
+                ui.spinner();
+                if ui.button("Mở lại trang").clicked() {
+                    connect = true;
                 }
-                self.cal_in.clear();
+                if ui.button("Hủy").clicked() {
+                    self.hub.lock().link_wait = false;
+                    self.cal_note.clear();
+                }
+            });
+            for (i, t) in ["Trang vừa mở, cột bên trái: bấm vào tên lịch muốn nối.", "Kéo xuống \"Địa chỉ bí mật ở định dạng iCal\" (Secret address).", "Bấm nút sao chép ở đó. Vòm tự nối, không cần dán."].iter().enumerate() {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 19.0), Sense::hover());
+                let c = pos2(r.left() + 8.0, r.center().y);
+                ui.painter().circle_filled(c, 7.5, RAISED);
+                ui.painter().text(c, Align2::CENTER_CENTER, i + 1, strong(10.5), GOLD);
+                line(ui, pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, t, plain(12.0), SHELL, r.width() - 22.0);
             }
-            if ui.button("Lấy link").on_hover_text("Mở phần cài đặt Google Calendar trong trình duyệt").clicked() {
-                let _ = open::that_detached("https://calendar.google.com/calendar/u/0/r/settings");
-            }
-            if n > 0 && icon_button(ui, Icon::Cross, 20.0, "Ngắt kết nối lịch", false).clicked() {
-                self.set.calendars.clear();
-                self.cal_note.clear();
-                self.sync_calendar(now);
-                dirty = true;
-            }
-        });
-        let l = self.hub.lock();
-        let (text, bad) = if !self.cal_note.is_empty() {
-            (self.cal_note.clone(), true)
-        } else if l.events_loading && l.events.is_empty() {
-            ("Đang tải lịch…".into(), false)
-        } else if !l.events_err.is_empty() {
-            (l.events_err.clone(), true)
-        } else if n > 0 {
-            (format!("Đã nối {n} lịch, {} sự kiện sắp tới. Tự cập nhật mỗi phút.", l.events.iter().filter(|e| e.end > Local::now().naive_local()).count()), false)
+            ui.horizontal(|ui| {
+                note(ui, "Không tự nhận?");
+                let r = ui.add(TextEdit::singleline(&mut self.cal_in).password(true).hint_text(RichText::new("Dán link vào đây rồi Enter").color(DIM)).desired_width(170.0).margin(vec2(8.0, 3.0)));
+                if r.lost_focus() && !self.cal_in.trim().is_empty() {
+                    match net::calendar_link(&std::mem::take(&mut self.cal_in)) {
+                        Ok(u) => {
+                            self.hub.lock().link_wait = false;
+                            self.add_calendar(&u, now);
+                        }
+                        Err(e) => self.cal_note = e,
+                    }
+                }
+            });
+        } else if n == 0 {
+            ui.horizontal(|ui| {
+                connect = ui.add(egui::Button::new(RichText::new("Kết nối Google Calendar").color(BLACK)).fill(GOLD)).clicked();
+                note(ui, "Chỉ cần sao chép một link.");
+            });
         } else {
-            ("Không cần đăng nhập, nhưng chỉ xem được và chậm hơn.".into(), false)
-        };
-        ui.label(RichText::new(text).font(plain(11.0)).color(if bad { RED } else { DIM }));
+            let (text, c) = {
+                let l = self.hub.lock();
+                if l.events_loading && l.events.is_empty() {
+                    ("Đang tải lịch…".to_string(), GOLD)
+                } else if !l.events_err.is_empty() {
+                    (l.events_err.clone(), RED)
+                } else {
+                    let soon = l.events.iter().filter(|e| e.end > Local::now().naive_local()).count();
+                    (format!("Đã nối, {soon} sự kiện sắp tới"), GREEN)
+                }
+            };
+            ui.horizontal(|ui| {
+                head(ui, "Google Calendar");
+                let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.5, c);
+                ui.label(RichText::new(text).font(plain(12.0)).color(c));
+            });
+            ui.horizontal(|ui| {
+                connect = ui.button("Nối thêm lịch").clicked();
+                if ui.button("Ngắt kết nối").clicked() {
+                    self.set.calendars.clear();
+                    self.cal_note.clear();
+                    self.sync_calendar(now);
+                    dirty = true;
+                }
+            });
+        }
+        if connect {
+            self.cal_note.clear();
+            self.hub.await_link();
+            let _ = open::that_detached("https://calendar.google.com/calendar/u/0/r/settings");
+        }
+        if !self.cal_note.is_empty() {
+            ui.label(RichText::new(&self.cal_note).font(plain(11.0)).color(RED));
+        }
+        // Adding events from Vòm needs a code of one's own from Google: worth it to few, so folded away.
+        if !waiting {
+            let open = self.more_google || signed || !self.set.google_id.is_empty();
+            if !open {
+                let r = ui.add(egui::Label::new(RichText::new("Nâng cao: gõ trong Vòm để thêm lịch lên Google").font(plain(11.0)).color(DIM).underline()).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                self.more_google = r.clicked();
+            } else {
+                dirty |= self.google_setting(ui);
+            }
+        }
         dirty
     }
 

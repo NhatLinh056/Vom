@@ -6,7 +6,7 @@ use crate::{google::Account, core::{lrc, timer::{Mode, Timer}}, live::{Hub, Medi
 use chrono::{Local, Timelike};
 use egui::{vec2, Align2, Color32, Context, Event, Key, Pos2, Rect, TextureHandle, Ui, Vec2};
 use pet::{Mood, Pet};
-use std::{cell::Cell, collections::HashSet, path::PathBuf, time::Duration};
+use std::{cell::Cell, collections::HashSet, path::PathBuf, time::{Duration, Instant}};
 use style::*;
 
 /// The window never changes size; the visible notch is drawn inside it.
@@ -87,6 +87,12 @@ pub struct App {
     cal_at: Option<f64>,
     cal_in: String,
     cal_note: String,
+    /// A calendar was just connected; say how it went once it has loaded.
+    cal_new: bool,
+    /// The message showing is the calendar guide.
+    guiding: bool,
+    /// The settings for adding events to Google are unfolded.
+    more_google: bool,
     client_in: String,
     client_note: String,
     /// Lines with a time go to Google instead of the task list.
@@ -97,6 +103,12 @@ pub struct App {
     nag_at: f64,
     /// Typical time between frames on this screen.
     beat: f32,
+    /// When the last frame began, on the wall and on the app's own clock.
+    frame_at: (Instant, f64),
+    /// Refreshes of the screen in a second, once known.
+    hz: f64,
+    /// Something is moving that deserves every refresh.
+    quick: bool,
     /// What the closed notch is showing and since when, so new content fades in.
     face: (u8, f64),
     /// The message just taken down, fading out.
@@ -153,6 +165,9 @@ impl App {
             cal_at: None,
             cal_in: String::new(),
             cal_note: String::new(),
+            cal_new: false,
+            guiding: false,
+            more_google: false,
             client_in: String::new(),
             client_note: String::new(),
             to_google: true,
@@ -160,6 +175,9 @@ impl App {
             told: HashSet::new(),
             nag_at: 20.0,
             beat: 1.0 / 60.0,
+            frame_at: (Instant::now(), 0.0),
+            hz: 60.0,
+            quick: false,
             face: (0, -9.0),
             gone: None,
             demo: None,
@@ -287,6 +305,7 @@ impl App {
             self.weather_at = Some(now);
             self.hub.fetch_weather(self.set.city.clone());
         }
+        let found;
         {
             let mut l = self.hub.lock();
             if let Some(t) = l.google_new.take() {
@@ -297,6 +316,15 @@ impl App {
                 self.set.google_token_sealed.clear();
                 self.set_dirty = true;
             }
+            let link = l.link_found.take();
+            let loaded = !l.events_loading && !l.link_wait;
+            if self.cal_new && loaded && link.is_none() {
+                self.cal_new = false;
+                let n = l.events.iter().filter(|e| e.end > wall).count();
+                let t = if l.events_err.is_empty() { Toast::Info { title: "Đã nối Google Calendar".into(), detail: format!("{n} sự kiện sắp tới") } } else { Toast::Alarm { title: "Chưa đọc được lịch".into(), detail: l.events_err.clone() } };
+                l.toast(t);
+            }
+            found = link;
             if let Some((typed, why)) = l.add_failed.take() {
                 // Give the words back so nothing has to be typed twice.
                 if self.task_in.is_empty() {
@@ -304,6 +332,11 @@ impl App {
                 }
                 l.toast(Toast::Alarm { title: "Chưa lên được Google".into(), detail: why });
             }
+        }
+        match found {
+            Some(Ok(link)) => self.add_calendar(&link, now),
+            Some(Err(e)) => self.cal_note = e,
+            None => {}
         }
         let (every, busy) = { let l = self.hub.lock(); (l.calendar_every(), l.events_loading) };
         // Opening the notch is when someone looks, so it checks again right then.
@@ -325,6 +358,18 @@ impl App {
         if self.save_at.is_some_and(|t| now >= t) || self.data_dirty.is_some_and(|t| now - t > 1.0) {
             self.flush();
         }
+        // While the calendar link is being fetched in the browser, the closed notch says what to look for.
+        let waiting = self.hub.lock().link_wait;
+        if waiting && (self.toast.is_none() || self.guiding) && self.demo.is_none() {
+            let detail = if self.cal_note.is_empty() { "Bấm tên lịch bên trái, kéo xuống gần cuối, bấm sao chép".into() } else { self.cal_note.clone() };
+            self.toast = Some((Toast::Info { title: "Tìm \"Địa chỉ bí mật ở định dạng iCal\"".into(), detail }, now + 400.0));
+            self.guiding = true;
+        } else if self.guiding && !waiting {
+            self.guiding = false;
+            if let Some(t) = &mut self.toast {
+                t.1 = now;
+            }
+        }
         if self.toast.as_ref().is_some_and(|t| now >= t.1) {
             self.gone = self.toast.take().map(|t| (t.0, now));
         }
@@ -336,6 +381,7 @@ impl App {
             while let Some(t) = l.toasts.pop_front() {
                 let alarm = matches!(t, Toast::Alarm { .. });
                 if alarm || self.set.popups {
+                    self.guiding = false;
                     self.toast = Some((t, now + if alarm { 7.0 } else { 2.2 }));
                     break;
                 }
@@ -393,6 +439,21 @@ impl App {
                 (t, e) => format!("Hôm nay có {t} việc và {e} lịch hẹn"),
             };
             self.toast = Some((Toast::Info { title: title.into(), detail }, now + pet::HELLO as f64 - 0.4));
+        }
+    }
+
+    pub fn add_calendar(&mut self, link: &str, now: f64) {
+        let sealed = store::seal_key(link);
+        if sealed.is_empty() {
+            self.cal_note = "Windows không mã hóa được link nên chưa lưu.".into();
+        } else {
+            self.cal_note.clear();
+            if !self.set.calendars.iter().any(|c| store::open_key(c).as_deref() == Some(link)) {
+                self.set.calendars.push(sealed);
+                self.set_dirty = true;
+            }
+            self.cal_new = true;
+            self.sync_calendar(now);
         }
     }
 
@@ -458,8 +519,7 @@ impl App {
     /// Size of the notch when it is closed.
     fn closed_size(&self, ui: &Ui, lyric: Option<&(String, f64)>) -> Vec2 {
         if let Some((t, _)) = &self.toast {
-            let two = matches!(t, Toast::Info { detail, .. } | Toast::Alarm { detail, .. } if !detail.is_empty());
-            return if two { vec2(270.0, 42.0) } else { vec2(236.0, 30.0) };
+            return toast_size(ui, t);
         }
         let playing = self.playing();
         let late = self.late_face();
@@ -710,6 +770,18 @@ fn with_pet(mut shape: Vec<Pos2>, at: Option<f32>, spread: f32) -> Vec<Pos2> {
     shape
 }
 
+/// Wide enough for the words, within reason.
+fn toast_size(ui: &Ui, t: &Toast) -> Vec2 {
+    match t {
+        Toast::Info { title, detail } | Toast::Alarm { title, detail } if !detail.is_empty() => {
+            let w = ui.fonts(|f| f.layout_no_wrap(title.clone(), strong(12.5), SHELL).size().x.max(f.layout_no_wrap(detail.clone(), plain(11.5), SHELL).size().x));
+            vec2((w + 44.0).clamp(200.0, 380.0), 42.0)
+        }
+        Toast::Info { title, .. } | Toast::Alarm { title, .. } => vec2((ui.fonts(|f| f.layout_no_wrap(title.clone(), strong(13.5), SHELL).size().x) + 44.0).clamp(160.0, 380.0), 30.0),
+        _ => vec2(236.0, 30.0),
+    }
+}
+
 fn t_label(secs: f64) -> String {
     format!("Đã hẹn {} phút", (secs / 60.0).round())
 }
@@ -722,6 +794,22 @@ impl eframe::App for App {
     /// Graphics cards allow huge textures and egui sizes its letter sheet by that; this is plenty.
     fn raw_input_hook(&mut self, _: &Context, raw: &mut egui::RawInput) {
         raw.max_texture_side = Some(2048);
+        // In the middle of motion, draw once per refresh and tell time by the screen. The bars and the
+        // pet's swaying look the same at about 60, which spares the battery on fast screens.
+        let mut t = raw.time.unwrap_or(0.0);
+        if self.frame_at.0.elapsed() < Duration::from_millis(60) && self.demo.is_none() {
+            let start = Instant::now();
+            let every = if self.quick { 1 } else { (self.hz / 60.0).round().max(1.0) as u32 };
+            let shown = self.win.next_frame(every, self.frame_at.0);
+            t += start.elapsed().as_secs_f64();
+            if let Some((ago, period)) = shown {
+                t -= ago;
+                self.hz = 1.0 / period;
+            }
+        }
+        t = t.max(self.frame_at.1 + 0.0005);
+        raw.time = Some(t);
+        self.frame_at = (Instant::now(), t);
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -758,8 +846,9 @@ impl eframe::App for App {
 
         let cx = WINDOW.x / 2.0;
         let real = self.win.cursor(ctx.pixels_per_point());
+        let touched = self.win.touched();
         let (hovering, dropped, dragging, pressed, dt) = ctx.input(|i| {
-            let mouse = i.pointer.hover_pos().map(|p| real.unwrap_or(p));
+            let mouse = i.pointer.hover_pos().or(real.filter(|_| touched)).map(|p| real.unwrap_or(p));
             let body = Rect::from_min_size(Pos2::new(cx - self.size.x / 2.0, 0.0), self.size).expand(1.0);
             let files: Vec<PathBuf> = i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect();
             let on_pet = self.open && self.pet.out > 0.5 && mouse.is_some_and(|p| p.distance(self.pet.pos) < 26.0);
@@ -930,8 +1019,8 @@ impl eframe::App for App {
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("gone"));
                 c.set_clip_rect(clip);
                 c.set_opacity(rest * (1.0 - ((now - at) / FADE) as f32));
-                let tall = if matches!(t, Toast::Info { detail, .. } | Toast::Alarm { detail, .. } if !detail.is_empty()) { 42.0 } else { 30.0 };
-                self.draw_toast(&mut c, Rect::from_center_size(Pos2::new(cx, tall / 2.0), vec2(if tall > 40.0 { 270.0 } else { 236.0 }, tall)), t);
+                let full = toast_size(ui, t);
+                self.draw_toast(&mut c, Rect::from_center_size(Pos2::new(cx, full.y / 2.0), full), t);
             }
             // Something new waits for the old to clear, then fades in as the notch takes its shape.
             let wait = if self.gone.is_some() { FADE * 0.6 } else { 0.0 };
@@ -952,6 +1041,8 @@ impl eframe::App for App {
                 c.set_clip_rect(clip);
                 egui::Image::new(&a.1).corner_radius((r.width() * 0.09).max(4.0) as u8).paint_at(&c, r);
             }
+            self.quick = moving || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.toast.is_some() && !self.guiding || self.gone.is_some() || self.pet_held || self.pet.greeting(now)
+                || ctx.input(|i| i.pointer.any_down() || i.pointer.is_moving() || i.smooth_scroll_delta != Vec2::ZERO);
             if moving || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.gone.is_some() {
                 ctx.request_repaint();
             }
@@ -982,10 +1073,10 @@ impl App {
         }
         let l = self.hub.lock();
         if l.media.as_ref().is_some_and(|m| m.playing) && !hidden {
-            // 60 a second for the closed notch's bars; the open lyrics need full speed only as a line changes.
+            // About 60 a second for the closed notch's bars; the open lyrics need full speed only as a line changes.
             let pos = l.sung();
             let gliding = lrc::current(&l.lyrics, pos).is_some_and(|i| pos - l.lyrics[i].at < 0.4);
-            wait = wait.min(if gliding { 0.0 } else if self.open { 0.1 } else { 0.016 });
+            wait = wait.min(if gliding { 0.0 } else if self.open { 0.1 } else { 0.0 });
         }
         if self.pet.out > 0.0 && !hidden {
             wait = wait.min(if !self.open && self.pet.resting() && now - self.pet_seen > 14.0 { 0.07 } else { 0.0 });
@@ -1012,10 +1103,10 @@ struct Demo {
     asked: bool,
 }
 
-const SHOTS: [(&str, Option<Tab>); 17] = [
+const SHOTS: [(&str, Option<Tab>); 19] = [
     ("01-ranh", None), ("02-loi-nhac", None), ("03-am-luong", None), ("04-hen-gio", None),
     ("05-nha", Some(Tab::Home)), ("06-nhac", Some(Tab::Music)), ("07-hom-nay", Some(Tab::Today)), ("08-hen-gio", Some(Tab::Timer)),
-    ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)), ("13-them-lich", Some(Tab::Today)), ("14-an-loi", Some(Tab::Music)), ("15-viec-tre", None), ("16-viec-tre-khi-nghe-nhac", None), ("17-viec-tre-hom-nay", Some(Tab::Today)),
+    ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)), ("13-them-lich", Some(Tab::Today)), ("14-an-loi", Some(Tab::Music)), ("15-viec-tre", None), ("16-viec-tre-khi-nghe-nhac", None), ("17-viec-tre-hom-nay", Some(Tab::Today)), ("18-noi-lich", Some(Tab::Settings)), ("19-da-noi", Some(Tab::Settings)),
 ];
 
 impl Demo {
@@ -1109,6 +1200,10 @@ impl App {
             let wall = Local::now().naive_local();
             self.data.tasks.push(store::Task { title: "Gửi ảnh cho khách".into(), due: Some(wall - chrono::Duration::minutes(20)), done: false, reminded: true });
             self.set.pet = PetWhen::Open;
+        }
+        self.hub.lock().link_wait = d.step == 17;
+        if d.step == 18 {
+            self.set.calendars = vec!["0".into()];
         }
         if d.step >= 14 {
             self.task_in.clear();

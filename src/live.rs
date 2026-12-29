@@ -14,6 +14,8 @@ pub struct Media {
 pub enum AudioCmd {
     Volume(f32),
     FlipMute,
+    /// Sound now comes out somewhere else.
+    Moved,
 }
 
 pub enum MediaCmd {
@@ -55,6 +57,10 @@ pub struct Live {
     pub nudge: f64,
     pub plain_lyrics: String,
     pub lyrics_loading: bool,
+    /// Waiting for the calendar link to be copied, and what turned up.
+    pub link_wait: bool,
+    pub link_round: u32,
+    pub link_found: Option<Result<String, String>>,
     pub volume: f32,
     /// False until the current output has said how loud it is, so finding out isn't shown as a change.
     pub volume_known: bool,
@@ -253,6 +259,42 @@ impl Hub {
                 Ok(w) => (l.weather, l.weather_err) = (Some(w), String::new()),
                 Err(e) => l.weather_err = e,
             });
+        });
+    }
+
+    /// Watches for the calendar link to be copied, for five minutes at most and only while `link_wait` is on.
+    pub fn await_link(&self) {
+        let round = {
+            let mut l = self.lock();
+            l.link_wait = true;
+            l.link_round += 1;
+            l.link_round
+        };
+        self.go(move |h| {
+            let mut last = String::new();
+            for _ in 0..750 {
+                {
+                    let l = h.lock();
+                    if !l.link_wait || l.link_round != round {
+                        return;
+                    }
+                }
+                if let Some(t) = crate::platform::clipboard_text().filter(|t| *t != last) {
+                    if let Some(r) = crate::net::copied_link(&t) {
+                        let ok = r.is_ok();
+                        h.set(|l| {
+                            l.link_found = Some(r);
+                            l.link_wait &= !ok;
+                        });
+                        if ok {
+                            return;
+                        }
+                    }
+                    last = t;
+                }
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            h.set(|l| l.link_wait = false);
         });
     }
 

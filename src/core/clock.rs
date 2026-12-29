@@ -36,6 +36,13 @@ impl Clock {
     }
 }
 
+/// Time since the nearest refresh. A wait that ends a hair early belongs to the refresh about to come,
+/// not to the one before.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn since_refresh(since: f64, period: f64) -> f64 {
+    (since + period * 0.25).rem_euclid(period) - period * 0.25
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,5 +76,12 @@ mod tests {
         assert_eq!(c.step(true, true, r(8.0), 0.0).0, 8.0);
         assert_eq!(c.step(false, true, r(8.0), 4.0).0, 12.0);
         assert_eq!(c.step(false, true, r(60.0), 5.0).0, 60.0);
+    }
+    #[test]
+    fn refresh_phase() {
+        let p = 1.0 / 144.0;
+        for (since, want) in [(0.0, 0.0), (0.001, 0.001), (p * 7.0 + 0.001, 0.001), (p - 0.0005, -0.0005), (-0.0005, -0.0005)] {
+            assert!((since_refresh(since, p) - want).abs() < 1e-9);
+        }
     }
 }
