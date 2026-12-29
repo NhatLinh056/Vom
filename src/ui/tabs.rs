@@ -306,7 +306,18 @@ impl App {
             return;
         }
         let area = ui.available_rect_before_wrap();
-        let step = 24.0;
+        let step = 28.0;
+        // Every line whole, on as many rows as it needs, one under the other.
+        let rows: Vec<_> = l.lyrics.iter().map(|x| {
+            let text = if x.text.is_empty() { "· · ·".into() } else { x.text.clone() };
+            ui.fonts(|f| f.layout(text, strong(15.0), Color32::PLACEHOLDER, area.width()))
+        }).collect();
+        let mut end = 0.0;
+        let mids: Vec<f32> = rows.iter().map(|g| {
+            let h = g.size().y;
+            end += h + 8.0;
+            end - 8.0 - h / 2.0
+        }).collect();
         // Glides to the line being sung, wherever it was; from far away it starts a few lines off.
         let to = cur.map_or(0.0, |i| i as f32);
         let id = egui::Id::new("lyric line");
@@ -334,8 +345,10 @@ impl App {
             self.peek.0 = 0.0;
         }
         let k = k + ui.ctx().animate_value_with_time(ui.id().with("peek"), self.peek.0, 0.12);
-        let row_y = |i: usize| area.top() + area.height() * 0.42 + (i as f32 - k) * step;
-        let over = resp.hover_pos().and_then(|m| (0..l.lyrics.len()).find(|i| (row_y(*i) - m.y).abs() <= step / 2.0));
+        let at = |i: f32| mids[(i.max(0.0) as usize).min(mids.len() - 1)];
+        let mid = egui::lerp(at(k.floor())..=at(k.ceil()), k.max(0.0).fract());
+        let row_y = |i: usize| area.top() + area.height() * 0.42 + mids[i] - mid;
+        let over = resp.hover_pos().and_then(|m| (0..rows.len()).find(|i| (row_y(*i) - m.y).abs() <= rows[*i].size().y / 2.0 + 4.0));
         let seeks = l.media.as_ref().is_some_and(|m| m.can_seek);
         if let (Some(i), true) = (over, resp.clicked() || resp.secondary_clicked()) {
             if let Some(t) = l.press_line(i, resp.secondary_clicked()) {
@@ -343,29 +356,30 @@ impl App {
             }
             self.peek = (0.0, -9.0);
         }
-        if let Some(i) = over.filter(|i| Some(*i) != cur) {
-            line(ui, pos2(area.right() - 2.0, row_y(i)), Align2::RIGHT_CENTER, if seeks { "nghe từ đây" } else { "lời tới đây" }, plain(10.5), GOLD, 70.0);
-        }
-        for (i, x) in l.lyrics.iter().enumerate() {
-            let y = row_y(i);
-            if y < area.top() - step || y > area.bottom() + step {
+        for (i, g) in rows.iter().enumerate() {
+            let (y, half) = (row_y(i), g.size().y / 2.0);
+            if y + half < area.top() || y - half > area.bottom() {
                 continue;
             }
-            let fade = (1.0 - ((y - area.center().y).abs() / (area.height() * 0.55)).powi(2)).clamp(0.0, 1.0);
+            let fade = (1.0 - ((y - area.center().y).abs() / (area.height() * 0.62)).powi(2)).clamp(0.0, 1.0);
             // Lines grow and light up as they come into place, instead of switching.
             let lit = if cur.is_some() { (1.0 - (i as f32 - at_line).abs()).clamp(0.0, 1.0) } else { 0.0 };
             let rest = if Some(i) == over { SHELL } else { DIM };
             let c: Color32 = egui::lerp(egui::Rgba::from(rest)..=egui::Rgba::from(accent), lit).into();
-            let f = strong(14.0);
-            let mut job = egui::text::LayoutJob::simple_singleline(if x.text.is_empty() { "· · ·".into() } else { x.text.clone() }, f, c.gamma_multiply(fade));
-            // A long line shrinks to fit before it gives up its end.
-            let (room, least) = (area.width() - if Some(i) == over && over != cur { 78.0 } else { 0.0 }, 0.74);
-            job.wrap = egui::text::TextWrapping::truncate_at_width(room / least);
-            let g = p.layout_job(job);
-            let size = (0.88 + 0.12 * lit).min(room / g.size().x.max(1.0));
-            let mut text = egui::Shape::galley(pos2(0.0, -g.size().y / 2.0), g, c);
-            text.transform(egui::emath::TSTransform::new(vec2(area.left(), y), size));
+            let c = c.gamma_multiply(fade);
+            let mut text: egui::Shape = egui::epaint::TextShape::new(pos2(0.0, -half), g.clone(), c).with_override_text_color(c).into();
+            text.transform(egui::emath::TSTransform::new(vec2(area.left(), y), 0.92 + 0.08 * lit));
             p.add(text);
+        }
+        // What a press does, or why the music stayed where it was.
+        let app = l.media.as_ref().map_or("", |m| &m.app);
+        let told = l.refused.filter(|t| t.elapsed().as_secs_f32() < 5.0).is_some();
+        let hint = if told { format!("{} không cho tua nhạc", if app.is_empty() || app.len() > 16 { "App nhạc" } else { app }) } else if over.is_some() && over != cur { if seeks { "Bấm để nghe từ câu này" } else { "Bấm để lời nhảy tới đây" }.into() } else { String::new() };
+        if !hint.is_empty() {
+            let g = ui.fonts(|f| f.layout_no_wrap(hint, plain(11.0), if told { SHELL } else { GOLD }));
+            let r = Rect::from_min_size(area.right_bottom() - g.size() - vec2(16.0, 6.0), g.size() + vec2(16.0, 6.0));
+            ui.painter().rect_filled(r, 9, PANEL);
+            ui.painter().galley(r.min + vec2(8.0, 3.0), g, SHELL);
         }
     }
 

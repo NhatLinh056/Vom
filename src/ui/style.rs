@@ -6,7 +6,7 @@ pub const BLACK: Color32 = Color32::from_rgb(8, 7, 7);
 pub const PANEL: Color32 = Color32::from_rgb(27, 23, 21);
 pub const RAISED: Color32 = Color32::from_rgb(44, 38, 34);
 pub const SHELL: Color32 = Color32::from_rgb(240, 232, 217);
-pub const DIM: Color32 = Color32::from_rgb(163, 151, 136);
+pub const DIM: Color32 = Color32::from_rgb(184, 172, 156);
 pub const GOLD: Color32 = Color32::from_rgb(224, 179, 84);
 pub const RED: Color32 = Color32::from_rgb(232, 93, 62);
 pub const GREEN: Color32 = Color32::from_rgb(126, 184, 160);
@@ -37,8 +37,9 @@ pub fn install(ctx: &Context, cjk: bool) {
             to.iter_mut().for_each(|t| t.push(name.into()));
         }
     };
-    add("ui", read(&["C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"]), &mut [&mut body]);
-    add("ui-bold", read(&["C:\\Windows\\Fonts\\seguisb.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"]), &mut [&mut bold]);
+    // One step heavier than usual: light letters on black look thinner than they are.
+    add("ui", read(&["C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"]), &mut [&mut body]);
+    add("ui-bold", read(&["C:\\Windows\\Fonts\\segoeuib.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"]), &mut [&mut bold]);
     if cjk {
         // Tens of megabytes, so only once a song title needs them.
         add("jp", read(&["C:\\Windows\\Fonts\\YuGothR.ttc", "C:\\Windows\\Fonts\\msgothic.ttc"]), &mut [&mut body, &mut bold]);
@@ -183,12 +184,28 @@ pub fn line(ui: &Ui, pos: Pos2, align: Align2, text: &str, font: FontId, color: 
     r.width()
 }
 
-/// `line` centred on `pos` and left alone by the pixel grid, for text that moves.
-pub fn drift(ui: &Ui, pos: Pos2, text: &str, font: FontId, color: Color32, width: f32) {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.replace(['\n', '\r', '\t'], " "), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
-    let g = ui.fonts(|f| f.layout_job(job));
-    ui.painter().galley(pos - g.size() / 2.0, g, color);
+/// A line of a song for the closed notch, centred on x = 0: whole on one row if it fits in `room`, else on
+/// two rows of about the same length.
+pub fn verse(f: &egui::text::Fonts, text: &str, color: Color32, room: f32) -> Arc<egui::Galley> {
+    let lay = |size: f32, width: f32, rows: usize| {
+        let mut job = egui::text::LayoutJob::simple(text.replace(['\n', '\r', '\t'], " "), strong(size), color, width);
+        job.halign = egui::Align::Center;
+        job.wrap.max_rows = rows;
+        f.layout_job(job)
+    };
+    let one = lay(13.5, f32::INFINITY, 1);
+    let w = one.size().x;
+    if w <= room {
+        return one;
+    }
+    let even = lay(13.0, (w * 0.56).min(room), 3);
+    if even.rows.len() <= 2 { even } else { lay(if w < room * 1.8 { 13.0 } else { 11.0 }, room, 2) }
+}
+
+/// `verse` centred on `pos` and left alone by the pixel grid, for text that moves.
+pub fn drift(ui: &Ui, pos: Pos2, text: &str, color: Color32, room: f32) {
+    let g = ui.fonts(|f| verse(f, text, color, room));
+    ui.painter().galley(pos - vec2(0.0, g.size().y / 2.0), g, color);
 }
 
 /// Truncated label that takes its own row.

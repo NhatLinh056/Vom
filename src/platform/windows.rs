@@ -445,8 +445,7 @@ fn read_session(s: &Session) -> Res<(Media, Report)> {
     let since_1601 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) + 11_644_473_600.0;
     let age = since_1601 - t.LastUpdatedTime()?.UniversalTime as f64 / 1e7;
     let report = Report { pos: sec(t.Position()?), dur, age: (-2.0..36_000.0).contains(&age).then_some(age.max(0.0)) };
-    let app = s.SourceAppUserModelId()?.to_string();
-    let app = app.rsplit(['!', '\\']).next().unwrap_or("").trim_end_matches(".exe").to_string();
+    let app = crate::live::app_name(&s.SourceAppUserModelId()?.to_string());
     Ok((Media { title: p.Title()?.to_string(), artist: p.Artist()?.to_string(), app, playing, dur, can_seek: dur > 0.0 && info.Controls().and_then(|c| c.IsPlaybackPositionEnabled()).unwrap_or(false) }, report))
 }
 

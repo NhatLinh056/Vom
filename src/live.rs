@@ -13,6 +13,15 @@ pub struct Media {
     pub can_seek: bool,
 }
 
+/// A name to show for the id Windows knows a player by.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn app_name(id: &str) -> String {
+    let (family, part) = id.rsplit_once('!').unwrap_or(("", id));
+    // Store packages often call their one program just "App"; the package says more.
+    let name = if part.eq_ignore_ascii_case("app") { family.split('_').next().and_then(|f| f.rsplit('.').next()).unwrap_or(part) } else { part };
+    name.rsplit('\\').next().unwrap_or("").trim_end_matches(".exe").to_string()
+}
+
 pub enum AudioCmd {
     Volume(f32),
     FlipMute,
@@ -72,6 +81,10 @@ pub struct Live {
     quick_brightness: bool,
     /// Where the person just moved the song to, until the player catches up.
     pub sought: Option<(f64, Instant)>,
+    /// The lyric line the song was asked to go to, until the player has done so.
+    pressed: Option<f64>,
+    /// When a player last wouldn't let its song be moved.
+    pub refused: Option<Instant>,
     pub muted: bool,
     pub output: String,
     pub power: Option<Power>,
@@ -120,14 +133,22 @@ impl Live {
     /// and that place is returned to be sent to it. Elsewhere, or when asked, the lyrics move instead.
     pub fn press_line(&mut self, i: usize, only_lyrics: bool) -> Option<f64> {
         let at = self.lyrics.get(i)?.at;
-        if self.media.as_ref().is_some_and(|m| m.can_seek) && !only_lyrics {
+        let Some(m) = self.media.as_ref().filter(|_| !only_lyrics) else {
+            self.nudge += at + 0.25 - self.sung();
+            return None;
+        };
+        if m.can_seek {
             let t = (at - self.nudge).max(0.0);
             self.seek_to(t);
+            self.pressed = Some(at);
             return Some(t);
         }
-        // People press a little after they hear the line begin.
+        // Worth asking even when the player says no; the lyrics are right either way. People press a
+        // little after they hear the line begin.
+        let silent = m.dur <= 0.0;
         self.nudge += at + 0.25 - self.sung();
-        None
+        self.refused = Some(Instant::now());
+        silent.then_some(at)
     }
     pub fn next_version(&mut self) {
         if self.versions.len() > 1 {
@@ -182,12 +203,19 @@ impl Live {
     }
     /// Players keep reporting the old place for a moment after a seek. Showing it would throw the bar back.
     pub fn settle(&mut self, told: f64) -> f64 {
-        let Some((t, at)) = self.sought else { return told };
-        let run = if self.media.as_ref().is_some_and(|m| m.playing) { at.elapsed().as_secs_f64() } else { 0.0 };
-        if at.elapsed() < Duration::from_millis(1800) && (told - t - run).abs() > 1.5 {
-            return t + run;
+        if let Some((t, at)) = self.sought {
+            let run = if self.media.as_ref().is_some_and(|m| m.playing) { at.elapsed().as_secs_f64() } else { 0.0 };
+            let elsewhere = (told - t - run).abs() > 1.5;
+            if elsewhere && at.elapsed() < Duration::from_millis(1800) {
+                return t + run;
+            }
+            if let (Some(line), true) = (self.pressed.take(), elsewhere) {
+                // The song never went there, so at least the lyrics do.
+                self.nudge = line + run - told;
+                self.refused = Some(Instant::now());
+            }
+            self.sought = None;
         }
-        self.sought = None;
         // Reports wander by a fraction of a second. Following each one would shake the lyrics, so small
         // differences are worked off a little at a time.
         let here = self.position();
@@ -238,7 +266,7 @@ impl Hub {
         let (id, m) = {
             let mut l = self.lock();
             l.song += 1;
-            l.sought = None;
+            (l.sought, l.pressed) = (None, None);
             l.lyrics.clear();
             l.versions.clear();
             (l.version, l.nudge) = (0, 0.0);
@@ -408,6 +436,18 @@ pub fn decode_art(bytes: &[u8]) -> Option<Arc<egui::ColorImage>> {
 mod tests {
     use super::*;
     #[test]
+    fn small_wobbles_are_eased() {
+        let mut l = Live { media: Some(Media { playing: true, ..Default::default() }), pos: 50.0, pos_at: Some(Instant::now()), ..Default::default() };
+        assert!((l.settle(50.3) - 50.06).abs() < 0.02);
+        assert_eq!(l.settle(53.0), 53.0);
+    }
+    #[test]
+    fn player_names() {
+        for (id, name) in [("chrome.exe", "chrome"), ("C:\\x\\SimpMusic.exe", "SimpMusic"), ("SpotifyAB.SpotifyMusic_zp!Spotify", "Spotify"), ("com.maxrave.simpmusic_ab1!App", "simpmusic"), ("", "")] {
+            assert_eq!(app_name(id), name);
+        }
+    }
+    #[test]
     fn pressing_a_line() {
         let lyrics = vec![Line { at: 10.0, text: "a".into() }, Line { at: 40.0, text: "b".into() }];
         let song = |can_seek| Live { media: Some(Media { playing: true, dur: 100.0, can_seek, ..Default::default() }), pos: 5.0, pos_at: Some(Instant::now()), lyrics: lyrics.clone(), ..Default::default() };
@@ -419,7 +459,14 @@ mod tests {
         assert!(near(l.position(), 40.0) && near(l.sung(), 10.25), "only the lyrics move");
         let mut l = song(false);
         assert_eq!(l.press_line(1, false), None);
-        assert!(near(l.position(), 5.0) && near(l.sung(), 40.25));
+        assert!(near(l.position(), 5.0) && near(l.sung(), 40.25) && l.refused.is_some());
+        // A player that says it can be moved, then stays where it was.
+        let mut l = song(true);
+        l.press_line(1, false);
+        l.sought = l.sought.map(|s| (s.0, Instant::now() - Duration::from_secs(2)));
+        l.pos = l.settle(7.0);
+        l.pos_at = Some(Instant::now());
+        assert!(near(l.position(), 7.0) && near(l.sung(), 42.0) && l.refused.is_some(), "{} {}", l.position(), l.sung());
         assert_eq!(l.press_line(7, false), None);
     }
     #[test]

@@ -235,6 +235,7 @@ impl App {
         match self.tab {
             Tab::Home => vec2(W, 140.0),
             Tab::Music if self.hub.lock().media.is_none() => vec2(W, 134.0),
+            Tab::Music if self.set.show_lyrics && !self.hub.lock().lyrics.is_empty() => vec2(W, 178.0),
             Tab::Music => vec2(W, 152.0),
             Tab::Today => vec2(W, 98.0 + 23.0 * tabs::weeks(self.month) as f32),
             Tab::Timer => vec2(W, 160.0),
@@ -560,7 +561,7 @@ impl App {
         match lyric {
             Some(_) if self.timer.is_none() => {
                 let w = self.ticker.wide;
-                vec2((w + 84.0 + 32.0 * extra).clamp(150.0, 440.0), 26.0)
+                vec2((w + 84.0 + 32.0 * extra).clamp(150.0, 508.0), if self.ticker.rows > 1 { 42.0 } else { 27.0 })
             }
             _ if self.timer.is_some() => vec2(136.0 + 20.0 * extra, 24.0),
             _ if playing => vec2(92.0 + 20.0 * extra, 24.0),
@@ -583,6 +584,11 @@ impl App {
         let t = l.first()?;
         let tail = if l.len() > 1 { format!("+{}", l.len() - 1) } else { format!("trễ {}", store::ago(t.due?, wall)) };
         Some((t.title.clone(), tail, l.len()))
+    }
+
+    /// The longest row of lyrics the closed notch can hold.
+    fn verse_room(&self) -> f32 {
+        if self.late_face().is_some() { 388.0 } else { 420.0 }
     }
 
     /// Which kind of thing the closed notch shows.
@@ -678,11 +684,11 @@ impl App {
                 // width the notch is heading for: refitting them to every step of the way would flicker.
                 let t = &self.ticker;
                 let k = ease(((now - t.since) / Ticker::TURN) as f32);
-                let room = t.wide.min(if late.is_some() { 324.0 } else { 356.0 }) + 1.0;
+                let room = self.verse_room();
                 if k < 1.0 {
-                    drift(ui, Pos2::new(r.center().x, mid - k * 10.0), &t.old, plain(12.5), SHELL.gamma_multiply((1.0 - k * 1.6).max(0.0)), room.max(t.was));
+                    drift(ui, Pos2::new(r.center().x, mid - k * 10.0), &t.old, SHELL.gamma_multiply((1.0 - k * 1.6).max(0.0)), room);
                 }
-                drift(ui, Pos2::new(r.center().x, mid + (1.0 - k) * 10.0), &t.text, plain(12.5), SHELL.gamma_multiply(k), room);
+                drift(ui, Pos2::new(r.center().x, mid + (1.0 - k) * 10.0), &t.text, SHELL.gamma_multiply(k), room);
                 dots = left + 23.0;
             }
             for i in 0..4 {
@@ -813,22 +819,23 @@ struct Ticker {
     text: String,
     old: String,
     since: f64,
-    /// Room given to the words, now and before the last change.
+    /// Room given to the words.
     wide: f32,
-    was: f32,
+    rows: usize,
 }
 
 impl Ticker {
     const TURN: f64 = 0.36;
 
-    fn show(&mut self, text: Option<&str>, now: f64, measure: impl Fn(&str) -> f32) {
+    fn show(&mut self, text: Option<&str>, now: f64, measure: impl Fn(&str) -> (f32, usize)) {
         let text = text.unwrap_or_default();
         if text == self.text {
             return;
         }
         self.old = std::mem::replace(&mut self.text, text.into());
-        (self.since, self.was) = (now, self.wide);
-        let need = measure(text).min(356.0);
+        self.since = now;
+        let (need, rows) = measure(text);
+        self.rows = rows;
         // The notch keeps its size for lines of about the same length instead of twitching at each one.
         if self.old.is_empty() || need > self.wide || need < self.wide - 90.0 {
             self.wide = need;
@@ -1006,7 +1013,11 @@ impl eframe::App for App {
         }
 
         let lyric = self.lyric_now();
-        self.ticker.show(lyric.as_deref(), now, |t| ctx.fonts(|f| f.layout_no_wrap(t.into(), plain(12.5), SHELL).size().x));
+        let room = self.verse_room();
+        self.ticker.show(lyric.as_deref(), now, |t| {
+            let g = ctx.fonts(|f| verse(f, t, SHELL, room));
+            (g.size().x, g.rows.len())
+        });
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
             // Drawing each tab once, unseen, readies every letter so the first opening doesn't stutter.
             if self.warm < 10 && self.demo.is_none() {
@@ -1232,7 +1243,7 @@ impl Demo {
         l.art = Some(std::sync::Arc::new(egui::ColorImage::from_rgba_unmultiplied([128, 128], &px)));
         l.media = Some(Media { title: "Tên bài hát mẫu".into(), artist: "Nghệ sĩ mẫu".into(), app: "Demo".into(), playing: true, dur: 214.0, can_seek: true });
         (l.pos, l.pos_at) = (62.0, Some(std::time::Instant::now()));
-        l.lyrics = (0..30).map(|i| lrc::Line { at: i as f64 * 12.0, text: format!("Dòng lời mẫu số {}", i + 1) }).collect();
+        l.lyrics = (0..30).map(|i| lrc::Line { at: i as f64 * 12.0, text: if i % 3 == 0 { format!("Dòng lời mẫu số {} viết dài hẳn ra để xem câu dài có hiện đủ chữ hay không", i + 1) } else { format!("Dòng lời mẫu số {}", i + 1) } }).collect();
         (l.volume, l.output) = (0.62, "Loa máy tính".into());
         let ev = |d: i64, h: u32, m: u32, len: i64, title: &str, all_day: bool| {
             let start = (day + chrono::Duration::days(d)).and_hms_opt(h, m, 0).unwrap();
@@ -1342,7 +1353,7 @@ mod tests {
     #[test]
     fn the_ticker_keeps_its_size() {
         let mut t = Ticker::default();
-        let say = |t: &mut Ticker, s: &str, now| t.show(Some(s), now, |s| s.len() as f32 * 10.0);
+        let say = |t: &mut Ticker, s: &str, now| t.show(Some(s), now, |s| (s.len() as f32 * 10.0, 1));
         say(&mut t, "0123456789", 1.0);
         assert_eq!((t.wide, t.since), (100.0, 1.0));
         say(&mut t, "0123456789", 2.0);
@@ -1350,10 +1361,10 @@ mod tests {
         say(&mut t, "01234", 3.0);
         assert_eq!((t.wide, t.old.as_str()), (100.0, "0123456789"));
         say(&mut t, "012345678901234567890123456789", 4.0);
-        assert_eq!((t.wide, t.was), (300.0, 100.0));
+        assert_eq!(t.wide, 300.0);
         say(&mut t, "0", 5.0);
         assert_eq!(t.wide, 10.0);
-        t.show(None, 6.0, |_| 0.0);
+        t.show(None, 6.0, |_| (0.0, 1));
         assert!(t.text.is_empty());
     }
     #[test]
