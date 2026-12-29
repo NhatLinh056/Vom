@@ -10,7 +10,7 @@ use windows::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Foundation::*,
         Graphics::{Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO}, Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput}, Gdi::*},
-        Media::Audio::{eConsole, eRender, Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE, AUDIO_VOLUME_NOTIFICATION_DATA},
+        Media::Audio::{eConsole, eRender, Endpoints::{IAudioEndpointVolume, IAudioMeterInformation, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE, AUDIO_VOLUME_NOTIFICATION_DATA},
         Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
         System::{LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32}, Com::{StructuredStorage::PROPVARIANT, *}, Variant::VT_LPWSTR, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::{CF_HDROP, CF_UNICODETEXT}, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, Performance::{QueryPerformanceCounter, QueryPerformanceFrequency}, SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS}, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
         UI::{HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_OEM_3}, Shell::DROPFILES, WindowsAndMessaging::*},
@@ -337,10 +337,28 @@ fn init_com() {
     }
 }
 
+/// How loud the default output is this instant, whatever is playing on it.
+#[derive(Default)]
+struct Ear(Option<(IAudioMeterInformation, Instant)>);
+
+impl Ear {
+    fn peak(&mut self) -> Option<f32> {
+        // The default output can change, so it is looked up again now and then.
+        if self.0.as_ref().is_none_or(|e| e.1.elapsed() > Duration::from_secs(5)) {
+            let find = || unsafe {
+                let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                e.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)
+            };
+            self.0 = find().ok().map(|m: IAudioMeterInformation| (m, Instant::now()));
+        }
+        unsafe { self.0.as_ref()?.0.GetPeakValue().ok() }
+    }
+}
+
 fn media_loop(h: &Hub, rx: &mpsc::Receiver<MediaCmd>) -> Res<()> {
     let mgr = Manager::RequestAsync()?.get()?;
     let (mut clock, start) = (Clock::default(), Instant::now());
-    let mut misses = 0;
+    let (mut misses, mut ear) = (0, Ear::default());
     loop {
         let session = mgr.GetCurrentSession().ok();
         // Counting for the player is only as good as noticing the song change, so look more often then.
@@ -366,16 +384,25 @@ fn media_loop(h: &Hub, rx: &mpsc::Receiver<MediaCmd>) -> Res<()> {
         if (1..3).contains(&misses) && h.lock().media.is_some() {
             continue;
         }
+        // With the sound off there is nothing to hear, and the song goes on all the same.
+        let silent = { let l = h.lock(); l.muted || l.volume_known && l.volume < 0.01 };
+        let peak = if silent || read.as_ref().is_none_or(|r| r.1.dur > 0.0) { None } else { ear.peak() };
         let (changed, visible) = {
             let mut l = h.lock();
             let old = l.media.clone();
             let id = |m: &Option<Media>| m.as_ref().map(|m| (m.title.clone(), m.artist.clone()));
             let new = read.as_ref().map(|r| r.0.clone());
             let changed = id(&old) != id(&new);
-            l.counted = false;
+            (l.counted, l.held) = (false, false);
             if let Some((m, r)) = &read {
                 let told = clock.step(changed, m.playing, *r, start.elapsed().as_secs_f64());
                 (l.pos, l.counted) = (if changed { told.0 } else { l.settle(told.0) }, told.1);
+                if l.counted {
+                    l.held = clock.waits(changed, m.playing, peak, start.elapsed().as_secs_f64());
+                    if l.held {
+                        l.pos = 0.0;
+                    }
+                }
                 l.pos_at = Some(Instant::now());
             }
             if changed {
@@ -409,7 +436,8 @@ fn media_loop(h: &Hub, rx: &mpsc::Receiver<MediaCmd>) -> Res<()> {
 
 fn read_session(s: &Session) -> Res<(Media, Report)> {
     let p = s.TryGetMediaPropertiesAsync()?.get()?;
-    let playing = s.GetPlaybackInfo()?.PlaybackStatus()? == Status::Playing;
+    let info = s.GetPlaybackInfo()?;
+    let playing = info.PlaybackStatus()? == Status::Playing;
     let t = s.GetTimelineProperties()?;
     let sec = |x: windows::Foundation::TimeSpan| x.Duration as f64 / 1e7;
     let dur = sec(t.EndTime()?) - sec(t.StartTime()?);
@@ -419,7 +447,7 @@ fn read_session(s: &Session) -> Res<(Media, Report)> {
     let report = Report { pos: sec(t.Position()?), dur, age: (-2.0..36_000.0).contains(&age).then_some(age.max(0.0)) };
     let app = s.SourceAppUserModelId()?.to_string();
     let app = app.rsplit(['!', '\\']).next().unwrap_or("").trim_end_matches(".exe").to_string();
-    Ok((Media { title: p.Title()?.to_string(), artist: p.Artist()?.to_string(), app, playing, dur }, report))
+    Ok((Media { title: p.Title()?.to_string(), artist: p.Artist()?.to_string(), app, playing, dur, can_seek: dur > 0.0 && info.Controls().and_then(|c| c.IsPlaybackPositionEnabled()).unwrap_or(false) }, report))
 }
 
 fn thumbnail(s: &Session) -> Res<Vec<u8>> {

@@ -9,6 +9,8 @@ pub struct Media {
     pub app: String,
     pub playing: bool,
     pub dur: f64,
+    /// The player lets others move the song.
+    pub can_seek: bool,
 }
 
 pub enum AudioCmd {
@@ -49,6 +51,8 @@ pub struct Live {
     pub song: u64,
     /// The player doesn't report where it is, so `pos` is counted from when the song appeared.
     pub counted: bool,
+    /// Counting waits for the song to be heard.
+    pub held: bool,
     pub lyrics: Vec<Line>,
     /// Other timings found for this song, to swap in when the first is off.
     pub versions: Vec<Vec<Line>>,
@@ -105,12 +109,25 @@ pub struct Live {
 impl Live {
     pub fn position(&self) -> f64 {
         let Some(m) = &self.media else { return 0.0 };
-        let run = if m.playing { self.pos_at.map_or(0.0, |t| t.elapsed().as_secs_f64()) } else { 0.0 };
+        let run = if m.playing && !self.held { self.pos_at.map_or(0.0, |t| t.elapsed().as_secs_f64()) } else { 0.0 };
         if m.dur > 0.0 { (self.pos + run).min(m.dur) } else { self.pos + run }
     }
     /// Where the lyrics should be.
     pub fn sung(&self) -> f64 {
         self.position() + self.nudge
+    }
+    /// A line of the lyrics was pressed. Where the player lets others move the song, the song goes there,
+    /// and that place is returned to be sent to it. Elsewhere, or when asked, the lyrics move instead.
+    pub fn press_line(&mut self, i: usize, only_lyrics: bool) -> Option<f64> {
+        let at = self.lyrics.get(i)?.at;
+        if self.media.as_ref().is_some_and(|m| m.can_seek) && !only_lyrics {
+            let t = (at - self.nudge).max(0.0);
+            self.seek_to(t);
+            return Some(t);
+        }
+        // People press a little after they hear the line begin.
+        self.nudge += at + 0.25 - self.sung();
+        None
     }
     pub fn next_version(&mut self) {
         if self.versions.len() > 1 {
@@ -390,6 +407,21 @@ pub fn decode_art(bytes: &[u8]) -> Option<Arc<egui::ColorImage>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pressing_a_line() {
+        let lyrics = vec![Line { at: 10.0, text: "a".into() }, Line { at: 40.0, text: "b".into() }];
+        let song = |can_seek| Live { media: Some(Media { playing: true, dur: 100.0, can_seek, ..Default::default() }), pos: 5.0, pos_at: Some(Instant::now()), lyrics: lyrics.clone(), ..Default::default() };
+        let near = |a: f64, b: f64| (a - b).abs() < 0.05;
+        let mut l = song(true);
+        assert_eq!(l.press_line(1, false), Some(40.0));
+        assert!(near(l.position(), 40.0) && near(l.sung(), 40.0), "the song goes to the line");
+        assert_eq!(l.press_line(0, true), None);
+        assert!(near(l.position(), 40.0) && near(l.sung(), 10.25), "only the lyrics move");
+        let mut l = song(false);
+        assert_eq!(l.press_line(1, false), None);
+        assert!(near(l.position(), 5.0) && near(l.sung(), 40.25));
+        assert_eq!(l.press_line(7, false), None);
+    }
     #[test]
     fn swapping_lyrics() {
         let one = |t: &str| vec![Line { at: 1.0, text: t.into() }];

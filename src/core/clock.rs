@@ -16,6 +16,12 @@ pub struct Clock {
     raw: f64,
     at: f64,
     playing: bool,
+    /// When the song's title appeared, while its sound may still be on the way.
+    fresh: Option<f64>,
+    /// When this song began to sound.
+    since: f64,
+    /// The loudness meter has shown something at least once.
+    heard: bool,
 }
 
 impl Clock {
@@ -33,6 +39,26 @@ impl Clock {
         }
         (self.raw, self.at, self.playing) = (r.pos, now, playing);
         (self.pos, counted)
+    }
+
+    /// A new title shows up while the song is still loading, and counting from then puts the lyrics ahead
+    /// of the voice. Holds the count at zero until something sounds. `peak` is the loudness right now.
+    pub fn waits(&mut self, new_song: bool, playing: bool, peak: Option<f32>, now: f64) -> bool {
+        if new_song {
+            (self.fresh, self.since) = (Some(now), now);
+        }
+        let Some(peak) = peak else { return false };
+        let sound = peak > 1e-5;
+        self.heard |= sound;
+        let Some(from) = self.fresh else { return false };
+        // The end of the song before may ring on a moment, so silence soon after counts too.
+        if now - from > if self.heard { 20.0 } else { 4.0 } || sound && now - self.since > 3.0 {
+            self.fresh = None;
+        } else if !sound && playing {
+            (self.pos, self.since) = (0.0, now);
+            return true;
+        }
+        false
     }
 }
 
@@ -169,6 +195,26 @@ mod tests {
         let mut c = Pacer::default();
         (0..150).for_each(|_| c.frame(0.001, 0.006));
         assert_eq!(c.beat(), Beat::Blank);
+    }
+    #[test]
+    fn counting_starts_with_the_sound() {
+        let mut c = Clock::default();
+        let mut pos = 0.0;
+        let mut look = |c: &mut Clock, new, peak, now| {
+            pos = c.step(new, true, NOTHING, now).0;
+            let held = c.waits(new, true, Some(peak), now);
+            (if held { 0.0 } else { pos }, held)
+        };
+        // Title, a bit of the old song, two seconds of loading, then music.
+        assert_eq!(look(&mut c, true, 0.4, 10.0), (0.0, false));
+        assert_eq!(look(&mut c, false, 0.0, 10.5), (0.0, true));
+        assert_eq!(look(&mut c, false, 0.0, 12.0), (0.0, true));
+        assert_eq!(look(&mut c, false, 0.3, 12.25), (0.25, false));
+        assert_eq!(look(&mut c, false, 0.3, 16.0), (4.0, false));
+        assert_eq!(look(&mut c, false, 0.0, 30.0), (18.0, false), "a silent bar later on is part of the song");
+        // Nothing to hear for long: count anyway.
+        assert!(look(&mut c, true, 0.0, 100.0).1);
+        assert!(!look(&mut c, false, 0.0, 121.0).1);
     }
     #[test]
     fn refresh_phase() {

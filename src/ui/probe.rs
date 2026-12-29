@@ -74,9 +74,13 @@ impl Probe {
     }
 
     /// The last frame has reached the screen and the next is about to be waited for.
-    pub fn waiting(&mut self) {
+    pub fn waiting(&mut self, flowing: bool) {
         let t = Instant::now();
         self.now.paint = ms(self.done, t);
+        if flowing && self.now.way == 99 && self.now.paint > 25.0 && self.slow_n < 400 {
+            self.slow_n += 1;
+            let _ = writeln!(self.slow, "shown {:.0} ms late", self.now.paint);
+        }
         self.hook = t;
     }
 

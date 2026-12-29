@@ -202,15 +202,15 @@ impl App {
     }
 
     fn music(&mut self, ui: &mut Ui) {
-        let (m, pos, sung, vol, muted, out) = {
+        let (m, pos, vol, muted, out) = {
             let l = self.hub.lock();
-            (l.media.clone(), l.position(), l.sung(), l.volume, l.muted, l.output.clone())
+            (l.media.clone(), l.position(), l.volume, l.muted, l.output.clone())
         };
         let accent = self.accent();
         let line = { let l = self.hub.lock(); self.line_now(&l) };
         fields(ui, &[204.0, 208.0], 16.0, |i, ui| {
             if i == 1 {
-                return self.lyrics(ui, sung, line, accent);
+                return self.lyrics(ui, line, accent);
             }
             ui.horizontal_top(|ui| {
                 self.cover(ui, 56.0);
@@ -288,7 +288,7 @@ impl App {
         });
     }
 
-    fn lyrics(&mut self, ui: &mut Ui, pos: f64, cur: Option<usize>, accent: Color32) {
+    fn lyrics(&mut self, ui: &mut Ui, cur: Option<usize>, accent: Color32) {
         if !self.set.show_lyrics {
             return note(ui, "Lời đang ẩn.");
         }
@@ -317,7 +317,7 @@ impl App {
         let k = glide(ui.ctx(), id, to, 9.0);
         let at_line = k;
         let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-        // Scroll to look around, press the line being sung to line the lyrics up with it.
+        // Scroll to look around, press a line to go there.
         let resp = ui.interact(area, ui.id().with("lyrics"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let now = ui.input(|i| i.time);
         if k != to {
@@ -336,12 +336,15 @@ impl App {
         let k = k + ui.ctx().animate_value_with_time(ui.id().with("peek"), self.peek.0, 0.12);
         let row_y = |i: usize| area.top() + area.height() * 0.42 + (i as f32 - k) * step;
         let over = resp.hover_pos().and_then(|m| (0..l.lyrics.len()).find(|i| (row_y(*i) - m.y).abs() <= step / 2.0));
-        if let (Some(i), true) = (over, resp.clicked()) {
-            l.nudge += l.lyrics[i].at - pos;
+        let seeks = l.media.as_ref().is_some_and(|m| m.can_seek);
+        if let (Some(i), true) = (over, resp.clicked() || resp.secondary_clicked()) {
+            if let Some(t) = l.press_line(i, resp.secondary_clicked()) {
+                let _ = self.hub.media_tx.send(MediaCmd::Seek(t));
+            }
             self.peek = (0.0, -9.0);
         }
         if let Some(i) = over.filter(|i| Some(*i) != cur) {
-            line(ui, pos2(area.right() - 2.0, row_y(i)), Align2::RIGHT_CENTER, "khớp câu này", plain(10.5), GOLD, 70.0);
+            line(ui, pos2(area.right() - 2.0, row_y(i)), Align2::RIGHT_CENTER, if seeks { "nghe từ đây" } else { "lời tới đây" }, plain(10.5), GOLD, 70.0);
         }
         for (i, x) in l.lyrics.iter().enumerate() {
             let y = row_y(i);

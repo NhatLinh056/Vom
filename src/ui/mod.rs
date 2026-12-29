@@ -865,7 +865,7 @@ impl eframe::App for App {
         let mut t = raw.time.unwrap_or(0.0);
         let way = self.probe.as_ref().and_then(|p| p.way(self.frame_at.1)).map(|w| probe::WAYS[w.0]);
         if let Some(p) = &mut self.probe {
-            p.waiting();
+            p.waiting(self.flowing);
             self.win.pacer.fixed = way.map(|w| w.beat);
             self.win.whole = way.is_some_and(|w| !w.cut);
         }
@@ -1230,7 +1230,7 @@ impl Demo {
             if ring { [240, 196, 92, 255] } else { [(150.0 - y * 0.7) as u8, (44.0 + y * 0.2) as u8, (46.0 + x * 0.3) as u8, 255] }
         }).collect::<Vec<u8>>();
         l.art = Some(std::sync::Arc::new(egui::ColorImage::from_rgba_unmultiplied([128, 128], &px)));
-        l.media = Some(Media { title: "Tên bài hát mẫu".into(), artist: "Nghệ sĩ mẫu".into(), app: "Demo".into(), playing: true, dur: 214.0 });
+        l.media = Some(Media { title: "Tên bài hát mẫu".into(), artist: "Nghệ sĩ mẫu".into(), app: "Demo".into(), playing: true, dur: 214.0, can_seek: true });
         (l.pos, l.pos_at) = (62.0, Some(std::time::Instant::now()));
         l.lyrics = (0..30).map(|i| lrc::Line { at: i as f64 * 12.0, text: format!("Dòng lời mẫu số {}", i + 1) }).collect();
         (l.volume, l.output) = (0.62, "Loa máy tính".into());
@@ -1296,7 +1296,7 @@ impl App {
         }
         if d.step == 11 {
             let mut l = self.hub.lock();
-            l.media = Some(Media { title: "Tên bài hát mẫu".into(), artist: "Nghệ sĩ mẫu".into(), app: "Demo".into(), playing: true, dur: 0.0 });
+            l.media = Some(Media { title: "Tên bài hát mẫu".into(), artist: "Nghệ sĩ mẫu".into(), app: "Demo".into(), playing: true, dur: 0.0, can_seek: false });
             l.counted = true;
             l.versions = vec![l.lyrics.clone(); 3];
         }
