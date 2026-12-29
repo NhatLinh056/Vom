@@ -5,6 +5,7 @@ pub struct Window;
 impl Window {
     pub fn new(_: &eframe::CreationContext, _: &Hub) -> Self { Window }
     pub fn place(&mut self, _monitor: usize, _size: egui::Vec2, _hidden: bool) {}
+    pub fn cursor(&self, _ppp: f32) -> Option<egui::Pos2> { None }
     pub fn shape(&mut self, _outline: &[egui::Pos2], _ppp: f32) {}
     pub fn drag_out(&self, _: &eframe::Frame, _: &Path) -> bool { false }
 }

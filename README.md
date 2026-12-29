@@ -6,6 +6,14 @@ Trong Cài đặt: bấm một tab để ẩn hoặc hiện, kéo để đổi t
 
 Đây là bản viết mới từ đầu, lấy cảm hứng từ thể loại app notch như Nusa. Không dùng code, hình hay chữ của Nusa.
 
+## Lịch Google
+
+Trên máy tính, mở Google Calendar > Cài đặt > chọn tên lịch > Tích hợp lịch > chép "Địa chỉ bí mật ở định dạng iCal", rồi dán vào Cài đặt của Vòm. Vòm chỉ đọc lịch, cập nhật 10 phút một lần và nhắc trước 10 phút. Ai có link này đều đọc được lịch, nên đừng gửi cho người khác; lỡ lộ thì bấm Đặt lại ngay trong trang đó của Google.
+
+## Đóm
+
+Chiếc đèn lồng nhỏ treo dưới notch, nhân vật vẽ riêng cho Vòm. Bấm để chọc, kéo để đung đưa. Trong Cài đặt chọn: khi mở notch, luôn treo, hoặc ẩn.
+
 ## Build
 
 Trên Windows: cài Rust từ rustup.rs rồi `cargo build --release`, file ra ở `target\release\vom.exe`.
@@ -16,7 +24,7 @@ Từ Linux: `apt install mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, 
 
 ## Cấu trúc
 
-- `src/core/`: logic thuần, có test (âm lịch, tính toán, lời nhạc, hẹn giờ, đọc giờ trong việc cần làm)
+- `src/core/`: logic thuần, có test (âm lịch, lịch iCal, tính toán, lời nhạc, hẹn giờ, đọc giờ trong việc cần làm)
 - `src/platform/windows.rs`: mọi thứ gọi vào Windows
 - `src/net.rs`: mọi kết nối ra ngoài
 - `src/live.rs`: trạng thái chung và các luồng nền
@@ -24,6 +32,6 @@ Từ Linux: `apt install mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, 
 
 ## Dữ liệu và mạng
 
-Dữ liệu nằm ở `%APPDATA%\Vom`. Lịch sử clipboard chỉ ở trong bộ nhớ, trừ mục đã ghim; bỏ qua thứ mà trình quản lý mật khẩu đánh dấu là riêng tư. Khóa Gemini được Windows mã hóa theo tài khoản.
+Dữ liệu nằm ở `%APPDATA%\Vom`. Lịch sử clipboard chỉ ở trong bộ nhớ, trừ mục đã ghim; bỏ qua thứ mà trình quản lý mật khẩu đánh dấu là riêng tư. Khóa Gemini và link lịch được Windows mã hóa theo tài khoản.
 
-App chỉ gọi ra ngoài tới: LRCLIB (tên bài và nghệ sĩ, tắt được), Open-Meteo (thành phố đã nhập), open.er-api.com (khi đổi tiền), Gemini (khi hỏi hoặc dịch, bằng khóa của người dùng).
+App chỉ gọi ra ngoài tới: LRCLIB (tên bài và nghệ sĩ, tắt được), Open-Meteo (thành phố đã nhập), open.er-api.com (khi đổi tiền), Gemini (khi hỏi hoặc dịch, bằng khóa của người dùng), và link lịch đã dán.

@@ -1,5 +1,5 @@
 use super::{icon_of, name_of, style::*, App};
-use crate::{core::{calc, lrc, lunar, task_text, timer::{Mode, Timer}}, live::{MediaCmd, Toast}, net, platform, store::{self, Tab, Task}};
+use crate::{core::{calc, lrc, lunar, task_text, timer::{Mode, Timer}}, live::{MediaCmd, Toast}, net, platform, store::{self, PetWhen, Tab, Task}};
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, Key, Layout, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2};
 use std::path::PathBuf;
@@ -7,9 +7,16 @@ use std::path::PathBuf;
 fn fields(ui: &mut Ui, widths: &[f32], gap: f32, mut f: impl FnMut(usize, &mut Ui)) {
     let area = ui.available_rect_before_wrap();
     let mut x = area.left();
+    let (began, side) = ui.ctx().data(|d| d.get_temp::<(f64, f32)>(egui::Id::new("entered"))).unwrap_or((-9.0, 0.0));
+    let age = ui.input(|i| i.time) - began;
+    let n = widths.len();
     for (i, w) in widths.iter().enumerate() {
-        let r = Rect::from_min_max(pos2(x, area.top()), pos2((x + w).min(area.right()), area.bottom()));
+        // The column nearest where the content comes from leads.
+        let turn = if side < 0.0 { n - 1 - i } else { i };
+        let k = ease(((age - 0.05 * turn as f64) / 0.32) as f32);
+        let r = Rect::from_min_max(pos2(x, area.top()), pos2((x + w).min(area.right()), area.bottom())).translate(vec2(0.0, 9.0 * (1.0 - k)));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("col", i)).layout(Layout::top_down(Align::Min)));
+        c.multiply_opacity(k);
         f(i, &mut c);
         x += w + gap;
     }
@@ -81,7 +88,9 @@ impl App {
 
     fn cover(&self, ui: &mut Ui, size: f32) {
         let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+        self.cover_at.set(Some(r));
         match &self.art {
+            Some(_) if self.flying() => {}
             Some(a) => egui::Image::new(&a.1).corner_radius((size * 0.09) as u8).paint_at(ui, r),
             None => {
                 ui.painter().rect_filled(r, CornerRadius::same((size * 0.09) as u8), PANEL);
@@ -151,13 +160,20 @@ impl App {
                 }
             }
             _ => {
+                let wall = Local::now().naive_local();
+                let events = self.hub.lock().events.clone();
+                let next = events.iter().find(|e| !e.all_day && e.end > wall && e.start < wall + chrono::Duration::hours(24));
+                if let Some(e) = next {
+                    let day = if e.start.date() > today { "mai " } else { "" };
+                    row(ui, &format!("{day}{} {}", e.start.format("%H:%M"), e.title), plain(12.0), GREEN).on_hover_text(&e.title);
+                }
                 let mut open: Vec<&Task> = self.data.tasks.iter().filter(|t| !t.done).collect();
                 open.sort_by_key(|t| (t.due.is_none(), t.due));
-                for t in open.iter().take(2) {
+                for t in open.iter().take(if next.is_some() { 1 } else { 2 }) {
                     let due = t.due.map(|d| d.format("%H:%M ").to_string()).unwrap_or_default();
                     row(ui, &format!("{due}{}", t.title), plain(12.0), SHELL).on_hover_text(&t.title);
                 }
-                if open.is_empty() {
+                if open.is_empty() && next.is_none() {
                     note(ui, "Không còn việc nào.");
                 }
                 ui.add_space(4.0);
@@ -177,8 +193,14 @@ impl App {
             let w = ((ui.available_width() - 3.0 * goal as f32) / goal.max(1) as f32).min(14.0);
             for i in 0..goal {
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click());
-                let c = if i < have { GREEN } else if resp.hovered() { Color32::from_rgb(78, 67, 56) } else { RAISED };
-                ui.painter().rect_filled(r, CornerRadius { nw: 1, ne: 1, sw: 4, se: 4 }, c);
+                let shape = CornerRadius { nw: 1, ne: 1, sw: 4, se: 4 };
+                ui.painter().rect_filled(r, shape, if resp.hovered() { Color32::from_rgb(78, 67, 56) } else { RAISED });
+                // Glasses fill from the bottom, left to right.
+                let k = ui.ctx().animate_bool_with_time_and_easing(resp.id, i < have, 0.18 + 0.05 * i as f32, ease);
+                if k > 0.0 {
+                    let top = r.bottom() - r.height() * k;
+                    ui.painter().with_clip_rect(Rect::from_min_max(pos2(r.left(), top), r.max).intersect(ui.clip_rect())).rect_filled(r, shape, GREEN);
+                }
                 if resp.on_hover_text(format!("{} ly", i + 1)).clicked() {
                     // Pressing the last full glass empties it, for miscounts.
                     let n = if i + 1 == have { i } else { i + 1 };
@@ -277,6 +299,9 @@ impl App {
     }
 
     fn tasks(&mut self, ui: &mut Ui, now: f64) {
+        let today = Local::now().date_naive();
+        let day = self.day.unwrap_or(today);
+        let events = self.hub.lock().events.clone();
         let r = input(ui, &mut self.task_in, "Thêm việc: mai 9h nộp bài", 184.0);
         if entered(ui, &r) && !self.task_in.trim().is_empty() {
             let (title, due) = task_text::parse(&self.task_in, Local::now().naive_local());
@@ -285,19 +310,36 @@ impl App {
             self.touch(now);
             r.request_focus();
         }
-        ui.add_space(4.0);
-        let today = Local::now().date_naive();
-        let mut order: Vec<usize> = (0..self.data.tasks.len()).collect();
+        ui.add_space(2.0);
+        // Another day picked in the calendar shows only what falls on it.
+        let mut order: Vec<usize> = (0..self.data.tasks.len()).filter(|&i| day == today || self.data.tasks[i].due.is_some_and(|d| d.date() == day)).collect();
         order.sort_by_key(|&i| { let t = &self.data.tasks[i]; (t.done, t.due.is_none(), t.due) });
         let (mut flip, mut drop) = (None, None);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            if day != today {
+                head(ui, &format!("{}, {}", net::weekday(day), day.format("%d/%m")));
+            }
+            let found: Vec<_> = events.iter().filter(|e| e.on(day)).collect();
+            if day != today && found.is_empty() && order.is_empty() {
+                note(ui, "Ngày này trống.");
+            }
+            for e in found {
+                let over = e.end <= Local::now().naive_local();
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, 20.0), Sense::hover());
+                ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(3.0, 3.0), vec2(3.0, 14.0)), 2, if over { RAISED } else { GREEN });
+                let w = line(ui, r.right_center() - vec2(26.0, 0.0), Align2::RIGHT_CENTER, &if e.all_day { "cả ngày".into() } else { e.start.format("%H:%M").to_string() }, plain(11.0), if over { DIM } else { GREEN }, 60.0);
+                line(ui, r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, &e.title, plain(12.5), if over { DIM } else { SHELL }, r.width() - w - 48.0);
+                let when = if e.all_day { "Cả ngày".to_string() } else { format!("{} đến {}", e.start.format("%H:%M"), e.end.format("%H:%M")) };
+                resp.on_hover_text(format!("{}\n{when}{}", e.title, if e.place.is_empty() { String::new() } else { format!("\n{}", e.place) }));
+            }
             for i in order {
                 let t = &self.data.tasks[i];
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, 22.0), Sense::click());
                 let c = r.left_center() + vec2(9.0, 0.0);
                 ui.painter().circle_stroke(c, 6.0, Stroke::new(1.5_f32, if t.done { GREEN } else if resp.hovered() { GOLD } else { DIM }));
-                if t.done {
-                    ui.painter().circle_filled(c, 3.2, GREEN);
+                let k = ui.ctx().animate_bool_with_time_and_easing(ui.id().with(("done", i, t.title.len())), t.done, 0.25, ease);
+                if k > 0.0 {
+                    ui.painter().circle_filled(c, 3.4 * k, GREEN);
                 }
                 let mut right = r.right() - 26.0;
                 if let Some(d) = t.due {
@@ -305,7 +347,11 @@ impl App {
                     let late = !t.done && d < Local::now().naive_local();
                     right -= line(ui, pos2(right, r.center().y), Align2::RIGHT_CENTER, &format!("{day}{}", d.format("%H:%M")), plain(11.0), if late { RED } else { GOLD }, 100.0) + 8.0;
                 }
-                line(ui, r.left_center() + vec2(22.0, 0.0), Align2::LEFT_CENTER, &t.title, plain(12.5), if t.done { DIM } else { SHELL }, right - r.left() - 22.0);
+                let w = line(ui, r.left_center() + vec2(22.0, 0.0), Align2::LEFT_CENTER, &t.title, plain(12.5), if t.done { DIM } else { SHELL }, right - r.left() - 22.0);
+                if k > 0.0 {
+                    let a = r.left_center() + vec2(22.0, 1.0);
+                    ui.painter().line_segment([a, a + vec2(w * k, 0.0)], Stroke::new(1.0_f32, DIM));
+                }
                 let x = Rect::from_center_size(r.right_center() - vec2(12.0, 0.0), Vec2::splat(22.0));
                 let xr = ui.interact(x, ui.id().with(("del", i)), Sense::click());
                 if resp.hovered() || xr.hovered() {
@@ -316,6 +362,9 @@ impl App {
         });
         if let Some(i) = flip {
             self.data.tasks[i].done ^= true;
+            if self.data.tasks[i].done {
+                self.pet.delight(now);
+            }
             self.touch(now);
         }
         if let Some(i) = drop {
@@ -329,7 +378,7 @@ impl App {
         let first = month_start(self.month);
         ui.horizontal(|ui| {
             if ui.add(egui::Label::new(RichText::new(format!("Tháng {}, {}", first.month(), first.year())).font(strong(13.0))).sense(Sense::click())).on_hover_text("Về tháng này").clicked() {
-                self.month = 0;
+                (self.month, self.day) = (0, None);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icon_button(ui, Icon::Next, 22.0, "Tháng sau", false).clicked() { self.month = (self.month + 1).min(600) }
@@ -341,6 +390,7 @@ impl App {
         for (i, d) in ["T2", "T3", "T4", "T5", "T6", "T7", "CN"].iter().enumerate() {
             line(ui, pos2(area.left() + cell.x * (i as f32 + 0.5), area.top() + 6.0), Align2::CENTER_CENTER, d, plain(11.0), if i == 6 { RED } else { DIM }, cell.x);
         }
+        let events = self.hub.lock().events.clone();
         let start: NaiveDate = first - Days::new(first.weekday().num_days_from_monday() as u64);
         for k in 0..42u64 {
             let d = start + Days::new(k);
@@ -349,6 +399,17 @@ impl App {
             }
             let c = area.min + vec2(cell.x * ((k % 7) as f32 + 0.5), 16.0 + cell.y * ((k / 7) as f32 + 0.5));
             let is_today = d == today;
+            let hit = Rect::from_center_size(c, vec2(cell.x - 4.0, cell.y));
+            let resp = ui.interact(hit, ui.id().with(d), Sense::click());
+            let picked = ui.ctx().animate_bool_with_time(resp.id, self.day == Some(d), 0.15);
+            if picked > 0.0 {
+                ui.painter().rect_stroke(hit.shrink(1.0), 6, Stroke::new(1.3_f32, GOLD.gamma_multiply(picked)), egui::StrokeKind::Inside);
+            } else if resp.hovered() && !is_today {
+                ui.painter().rect_filled(hit, 6, PANEL);
+            }
+            if resp.clicked() {
+                self.day = if is_today || self.day == Some(d) { None } else { Some(d) };
+            }
             if is_today {
                 ui.painter().rect_filled(Rect::from_center_size(c, vec2(cell.x - 4.0, cell.y)), 6, GOLD);
             }
@@ -358,7 +419,10 @@ impl App {
             let moon = if l.day == 1 { format!("{}/{}", l.day, l.month) } else { l.day.to_string() };
             line(ui, c + vec2(0.0, 6.0), Align2::CENTER_CENTER, &moon, plain(8.5), if l.day == 1 || l.day == 15 { if is_today { BLACK } else { GOLD } } else { sub }, cell.x);
             if self.data.tasks.iter().any(|t| !t.done && t.due.is_some_and(|x| x.date() == d)) {
-                ui.painter().circle_filled(c + vec2(cell.x * 0.5 - 7.0, -cell.y * 0.5 + 5.0), 2.2, if is_today { BLACK } else { GOLD });
+                ui.painter().circle_filled(c + vec2(cell.x * 0.5 - 4.0, -cell.y * 0.5 + 5.0), 1.6, if is_today { BLACK } else { GOLD });
+            }
+            if events.iter().any(|e| e.on(d)) {
+                ui.painter().circle_filled(c + vec2(-cell.x * 0.5 + 4.0, -cell.y * 0.5 + 5.0), 1.6, if is_today { BLACK } else { GREEN });
             }
         }
     }
@@ -635,6 +699,55 @@ impl App {
         });
     }
 
+    fn calendar_setting(&mut self, ui: &mut Ui, now: f64) -> bool {
+        let mut dirty = false;
+        let n = self.set.calendars.len();
+        ui.horizontal(|ui| {
+            head(ui, "Lịch Google");
+            let r = ui.add(TextEdit::singleline(&mut self.cal_in).password(true).hint_text(RichText::new(if n == 0 { "Dán link iCal bí mật rồi Enter" } else { "Dán thêm link khác" }).color(DIM)).desired_width(178.0).margin(vec2(8.0, 3.0)));
+            if r.lost_focus() && !self.cal_in.trim().is_empty() {
+                match net::calendar_link(&self.cal_in) {
+                    Ok(u) => {
+                        let sealed = store::seal_key(&u);
+                        if sealed.is_empty() {
+                            self.cal_note = "Windows không mã hóa được link nên chưa lưu.".into();
+                        } else if !self.set.calendars.iter().any(|c| store::open_key(c).as_deref() == Some(&u)) {
+                            self.set.calendars.push(sealed);
+                            self.cal_note.clear();
+                            self.sync_calendar(now);
+                            dirty = true;
+                        }
+                    }
+                    Err(e) => self.cal_note = e,
+                }
+                self.cal_in.clear();
+            }
+            if ui.button("Lấy link").on_hover_text("Mở phần cài đặt Google Calendar trong trình duyệt").clicked() {
+                let _ = open::that_detached("https://calendar.google.com/calendar/u/0/r/settings");
+            }
+            if n > 0 && icon_button(ui, Icon::Cross, 20.0, "Ngắt kết nối lịch", false).clicked() {
+                self.set.calendars.clear();
+                self.cal_note.clear();
+                self.sync_calendar(now);
+                dirty = true;
+            }
+        });
+        let l = self.hub.lock();
+        let (text, bad) = if !self.cal_note.is_empty() {
+            (self.cal_note.clone(), true)
+        } else if l.events_loading {
+            ("Đang tải lịch…".into(), false)
+        } else if !l.events_err.is_empty() {
+            (l.events_err.clone(), true)
+        } else if n > 0 {
+            (format!("Đã nối {n} lịch, {} sự kiện sắp tới. Tự cập nhật mỗi 10 phút.", l.events.iter().filter(|e| e.end > Local::now().naive_local()).count()), false)
+        } else {
+            ("Chọn tên lịch, mục Tích hợp lịch, chép \"Địa chỉ bí mật ở định dạng iCal\".".into(), false)
+        };
+        ui.label(RichText::new(text).font(plain(11.0)).color(if bad { RED } else { DIM }));
+        dirty
+    }
+
     /// Press a tab to show or hide it, drag it sideways to move it.
     fn tab_picker(&mut self, ui: &mut Ui) -> bool {
         ui.horizontal(|ui| {
@@ -674,7 +787,19 @@ impl App {
         let mut dirty = false;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             dirty |= self.tab_picker(ui);
-            ui.add_space(6.0);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                head(ui, "Đóm");
+                for (w, t) in [(PetWhen::Open, "Khi mở notch"), (PetWhen::Always, "Luôn treo"), (PetWhen::Never, "Ẩn")] {
+                    let on = self.set.pet == w;
+                    if ui.add(egui::Button::new(RichText::new(t).color(if on { BLACK } else { SHELL })).fill(if on { GOLD } else { RAISED })).clicked() {
+                        self.set.pet = w;
+                        dirty = true;
+                    }
+                }
+            });
+            dirty |= self.calendar_setting(ui, now);
+            ui.add_space(4.0);
             let screens = platform::monitors();
             ui.columns(2, |c| {
                 let ui = &mut c[0];

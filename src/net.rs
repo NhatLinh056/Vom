@@ -101,6 +101,30 @@ pub fn sky(code: u32) -> &'static str {
     }
 }
 
+/// The text of a calendar feed.
+pub fn calendar(url: &str) -> R<String> {
+    use std::io::Read;
+    let r = agent().get(url).call().map_err(|e| match e {
+        ureq::Error::Status(401 | 403 | 404, _) => "Link lịch không còn dùng được. Lấy link mới rồi dán lại.".to_string(),
+        e => why(e),
+    })?;
+    let mut text = vec![];
+    r.into_reader().take(40 << 20).read_to_end(&mut text).map_err(|_| "Tải lịch bị ngắt giữa chừng.".to_string())?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// Tidies a pasted calendar link. The usual slip is pasting the page address, not the feed.
+pub fn calendar_link(s: &str) -> R<String> {
+    let s = s.trim().replacen("webcal://", "https://", 1);
+    if !s.starts_with("https://") || s.contains(char::is_whitespace) {
+        return Err("Link lịch phải bắt đầu bằng https://".into());
+    }
+    if s.contains("calendar.google.com") && !s.contains(".ics") {
+        return Err("Đây chưa phải link iCal. Cần link có đuôi .ics".into());
+    }
+    Ok(s)
+}
+
 pub fn convert(amount: f64, from: &str, to: &str) -> R<f64> {
     let v = get(&format!("https://open.er-api.com/v6/latest/{from}"), &[])?;
     v["rates"][to].as_f64().map(|r| r * amount).ok_or_else(|| format!("Không có tỷ giá {from} sang {to}."))
@@ -118,4 +142,17 @@ pub fn ask(key: &str, model: &str, prompt: &str) -> R<String> {
         .set("x-goog-api-key", key).send_json(body).map_err(why)?.into_json().map_err(|_| "Dữ liệu trả về không đọc được.".to_string())?;
     let text: String = v["candidates"][0]["content"]["parts"].as_array().map(|p| p.iter().filter_map(|x| x["text"].as_str()).collect()).unwrap_or_default();
     if text.trim().is_empty() { Err("Gemini không trả lời câu này.".into()) } else { Ok(text.trim().to_string()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn calendar_links() {
+        assert_eq!(calendar_link(" webcal://example.com/a.ics ").as_deref(), Ok("https://example.com/a.ics"));
+        assert!(calendar_link("https://calendar.google.com/calendar/ical/x/private-y/basic.ics").is_ok());
+        for bad in ["", "http://example.com/a.ics", "https://calendar.google.com/calendar/u/0/r", "xin chào"] {
+            assert!(calendar_link(bad).is_err(), "{bad}");
+        }
+    }
 }

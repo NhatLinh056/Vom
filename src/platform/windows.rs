@@ -57,6 +57,17 @@ impl Window {
         }
     }
 
+    /// Where the cursor is right now, in window points, wherever on the screens that may be.
+    /// Windows' own "mouse left" message can wait behind a steady stream of repaints.
+    pub fn cursor(&self, ppp: f32) -> Option<egui::Pos2> {
+        let (mut p, mut r) = (POINT::default(), RECT::default());
+        unsafe {
+            GetCursorPos(&mut p).ok()?;
+            GetWindowRect(self.hwnd, &mut r).ok()?;
+        }
+        Some(egui::pos2((p.x - r.left) as f32 / ppp, (p.y - r.top) as f32 / ppp))
+    }
+
     /// Cuts the window to the notch outline; clicks outside it reach whatever is underneath.
     pub fn shape(&mut self, outline: &[egui::Pos2], ppp: f32) {
         let pts: Vec<(i32, i32)> = outline.iter().map(|p| ((p.x * ppp).round() as i32, (p.y * ppp).round() as i32)).collect();

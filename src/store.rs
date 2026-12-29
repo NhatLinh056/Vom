@@ -18,6 +18,13 @@ pub enum Tab {
     Settings,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum PetWhen {
+    Never,
+    Open,
+    Always,
+}
+
 /// Every tab a person can show, hide or move. Settings isn't here because it must stay reachable.
 pub const TABS: [Tab; 9] = [Tab::Home, Tab::Music, Tab::Today, Tab::Timer, Tab::Shelf, Tab::Clips, Tab::Ask, Tab::System, Tab::Notes];
 
@@ -26,6 +33,9 @@ pub const TABS: [Tab; 9] = [Tab::Home, Tab::Music, Tab::Today, Tab::Timer, Tab::
 pub struct Settings {
     /// Order of the tab strip, and whether each tab shows.
     pub tabs: Vec<(Tab, bool)>,
+    pub pet: PetWhen,
+    /// Private calendar links, sealed like the API key because anyone holding one can read the calendar.
+    pub calendars: Vec<String>,
     pub monitor: usize,
     pub open_on_hover: bool,
     pub hide_on_fullscreen: bool,
@@ -49,6 +59,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             tabs: TABS.map(|t| (t, true)).to_vec(),
+            pet: PetWhen::Open,
+            calendars: vec![],
             monitor: 0,
             open_on_hover: true,
             hide_on_fullscreen: true,

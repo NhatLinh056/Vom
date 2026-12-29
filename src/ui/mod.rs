@@ -1,14 +1,16 @@
 pub mod style;
+mod pet;
 mod tabs;
 
-use crate::{core::{lrc, timer::{Mode, Timer}}, live::{Hub, Media, Power, Toast}, platform, store::{self, Data, Settings, Tab}};
+use crate::{core::{lrc, timer::{Mode, Timer}}, live::{Hub, Media, Power, Toast}, platform, store::{self, Data, PetWhen, Settings, Tab}};
 use chrono::{Local, Timelike};
 use egui::{vec2, Align2, Color32, Context, Event, Key, Pos2, Rect, TextureHandle, Ui, Vec2};
-use std::{path::PathBuf, time::Duration};
+use pet::{Mood, Pet};
+use std::{cell::Cell, collections::HashSet, path::PathBuf, time::Duration};
 use style::*;
 
 /// The window never changes size; the visible notch is drawn inside it.
-pub const WINDOW: Vec2 = vec2(540.0, 300.0);
+pub const WINDOW: Vec2 = vec2(540.0, 340.0);
 const FLARE: f32 = 8.0;
 const PAD: Vec2 = vec2(16.0, 9.0);
 
@@ -58,7 +60,9 @@ pub struct App {
     turn: (f64, f32),
     /// Size of the hole cut in the window while things move.
     cut: Option<Vec2>,
+    cut_pet: bool,
     placed: (f64, bool),
+    opened: f64,
     warm: usize,
     tet: (chrono::NaiveDate, (i64, i64)),
     edge_since: Option<f64>,
@@ -78,6 +82,16 @@ pub struct App {
     month: i32,
     focus_input: bool,
     seek: Option<f32>,
+    pet: Pet,
+    pet_held: bool,
+    pet_seen: f64,
+    /// Where the open panel wants the cover art, so it can fly there from the closed notch.
+    cover_at: Cell<Option<Rect>>,
+    cal_at: Option<f64>,
+    cal_in: String,
+    cal_note: String,
+    day: Option<chrono::NaiveDate>,
+    told: HashSet<(chrono::NaiveDateTime, String)>,
     demo: Option<Demo>,
 }
 
@@ -100,7 +114,9 @@ impl App {
             reveal: 0.0,
             turn: (-9.0, 0.0),
             cut: None,
+            cut_pet: false,
             placed: (-9.0, false),
+            opened: -9.0,
             warm: 0,
             tet: Default::default(),
             edge_since: None,
@@ -120,6 +136,15 @@ impl App {
             month: 0,
             focus_input: false,
             seek: None,
+            pet: Pet::default(),
+            pet_held: false,
+            pet_seen: 0.0,
+            cover_at: Cell::new(None),
+            cal_at: None,
+            cal_in: String::new(),
+            cal_note: String::new(),
+            day: None,
+            told: HashSet::new(),
             demo: None,
         };
         app.tab = app.set.shown().next().unwrap_or(Tab::Home);
@@ -227,6 +252,17 @@ impl App {
             self.weather_at = Some(now);
             self.hub.fetch_weather(self.set.city.clone());
         }
+        if self.demo.is_none() && !self.set.calendars.is_empty() && self.cal_at.is_none_or(|t| now - t > 600.0) {
+            self.sync_calendar(now);
+        }
+        let events = self.hub.lock().events.clone();
+        for e in events.iter().skip_while(|e| e.start < wall - chrono::Duration::days(1)).take_while(|e| e.start <= wall + chrono::Duration::minutes(10)) {
+            if !e.all_day && e.start > wall && self.told.insert((e.start, e.title.clone())) {
+                platform::beep();
+                let mins = ((e.start - wall).num_seconds() as f32 / 60.0).ceil();
+                self.hub.lock().toast(Toast::Alarm { title: e.title.clone(), detail: format!("{} lúc {}, còn {mins} phút", if e.place.is_empty() { "Bắt đầu" } else { &e.place }, e.start.format("%H:%M")) });
+            }
+        }
         if self.set_dirty || self.data_dirty.is_some_and(|t| now - t > 1.0) {
             self.flush();
         }
@@ -245,6 +281,31 @@ impl App {
                 }
             }
         }
+    }
+
+    pub fn sync_calendar(&mut self, now: f64) {
+        self.cal_at = Some(now);
+        self.hub.fetch_calendars(self.set.calendars.iter().filter_map(|c| store::open_key(c)).collect());
+    }
+
+    fn mood(&self, now: f64) -> Mood {
+        if matches!(self.toast, Some((Toast::Alarm { .. }, _))) {
+            Mood::Alarm
+        } else if let Some(t) = self.timer.filter(|t| t.mode == Mode::Focus && t.running()) {
+            Mood::Focus(1.0 - t.progress(now))
+        } else if self.playing() {
+            Mood::Music
+        } else if !self.open && now - self.pet_seen > 12.0 {
+            Mood::Asleep
+        } else {
+            Mood::Calm
+        }
+    }
+
+    /// Where the pet's thread leaves the notch: the middle of the closed lip, the right of an open panel.
+    fn hook(&self) -> Pos2 {
+        let side = (self.size.x / 2.0 - 58.0).max(0.0) * ease(self.reveal);
+        Pos2::new(WINDOW.x / 2.0 + side, self.size.y - 1.0)
     }
 
     fn sync_art(&mut self, ctx: &Context) {
@@ -303,6 +364,11 @@ impl App {
     }
 
     /// The line being sung and how many seconds ago it began.
+    /// The cover art is between its closed and open places.
+    pub fn flying(&self) -> bool {
+        self.reveal > 0.0 && self.reveal < 1.0 && self.art.is_some() && self.timer.is_none() && self.toast.is_none() && matches!(self.tab, Tab::Home | Tab::Music) && self.playing()
+    }
+
     fn lyric_now(&self) -> Option<(String, f64)> {
         let l = self.hub.lock();
         if !self.set.lyrics_in_notch || !l.media.as_ref().is_some_and(|m| m.playing) {
@@ -352,6 +418,7 @@ impl App {
         } else if playing {
             let cover = Rect::from_center_size(Pos2::new(left + 8.0, mid), Vec2::splat(16.0));
             match &self.art {
+                Some(_) if self.flying() => {}
                 Some(a) => egui::Image::new(&a.1).corner_radius(4).paint_at(ui, cover),
                 None => { p.rect_filled(cover, 4, RAISED); }
             }
@@ -430,12 +497,26 @@ impl App {
             self.go(all[to], now);
         }
         ui.add_space(4.0);
+        // Columns come in one after another; `fields` reads when it all began.
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("entered"), (self.turn.0.max(self.opened), self.turn.1 * if self.turn.0 >= self.opened { 1.0 } else { 0.0 })));
         let k = ease(((now - self.turn.0) / 0.22) as f32);
-        let area = ui.available_rect_before_wrap().translate(vec2(self.turn.1 * 18.0 * (1.0 - k), 0.0));
+        let area = ui.available_rect_before_wrap().translate(vec2(self.turn.1 * 14.0 * (1.0 - k), 0.0));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(self.tab));
         c.multiply_opacity(k);
         self.draw_tab(&mut c, now, frame);
     }
+}
+
+/// Adds a bay under the notch outline for the pet to hang in.
+fn with_pet(mut shape: Vec<Pos2>, at: Option<f32>, spread: f32) -> Vec<Pos2> {
+    let Some(x) = at else { return shape };
+    let bottom = shape.iter().fold(0.0f32, |a, p| a.max(p.y));
+    let (l, r) = (x - spread - pet::REACH, x + spread + pet::REACH);
+    // The outline runs right to left along the bottom, between its second and third arcs. On a closed
+    // lip the bay is wider than the notch, so its top edge is lifted to stay joined.
+    let y = bottom - 3.0;
+    shape.splice(22..22, [Pos2::new(r, y), Pos2::new(r, bottom + pet::DROP), Pos2::new(l, bottom + pet::DROP), Pos2::new(l, y)]);
+    shape
 }
 
 fn t_label(secs: f64) -> String {
@@ -480,10 +561,13 @@ impl eframe::App for App {
         }
 
         let cx = WINDOW.x / 2.0;
+        let real = self.win.cursor(ctx.pixels_per_point());
         let (hovering, dropped, dragging, pressed, dt) = ctx.input(|i| {
+            let mouse = i.pointer.hover_pos().map(|p| real.unwrap_or(p));
             let body = Rect::from_min_size(Pos2::new(cx - self.size.x / 2.0, 0.0), self.size).expand(1.0);
             let files: Vec<PathBuf> = i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect();
-            (i.pointer.hover_pos().is_some_and(|p| body.contains(p)), files, !i.raw.hovered_files.is_empty(), i.pointer.any_pressed(), i.stable_dt.min(0.05))
+            let on_pet = self.open && self.pet.out > 0.5 && mouse.is_some_and(|p| p.distance(self.pet.pos) < 26.0);
+            (on_pet || mouse.is_some_and(|p| body.contains(p)), files, !i.raw.hovered_files.is_empty(), i.pointer.any_pressed(), i.stable_dt.min(0.05))
         });
         if dragging || !dropped.is_empty() {
             self.open = true;
@@ -497,7 +581,7 @@ impl eframe::App for App {
         }
         // Opening waits a beat so a cursor passing by doesn't set it off; closing forgives a slip.
         let typing = ctx.wants_keyboard_input() && ctx.input(|i| i.focused);
-        let held = ctx.input(|i| i.pointer.any_down());
+        let held = self.open && ctx.input(|i| i.pointer.any_down());
         let want = hovering || dragging || self.pinned || typing || held;
         if self.demo.is_none() {
             if self.open != want && (want == false || self.set.open_on_hover) {
@@ -552,24 +636,58 @@ impl eframe::App for App {
             if !moving {
                 (self.size, self.vel) = (goal, Vec2::ZERO);
             }
+            if self.open && self.reveal == 0.0 {
+                self.opened = now;
+            }
             self.reveal = if self.open { self.reveal + dt / 0.26 } else { self.reveal - dt / 0.13 }.clamp(0.0, 1.0);
             moving |= self.reveal != if self.open { 1.0 } else { 0.0 };
             self.size = self.size.clamp(vec2(40.0, 5.0), WINDOW - vec2(2.0 * FLARE + 4.0, 4.0));
             let s = self.size;
             let round = |h: f32| egui::remap_clamp(h, 24.0..=140.0, 10.0..=22.0).min(h * 0.6);
             let flare = FLARE.min(s.y * 0.4);
+            let hook = self.hook();
+            // An alarm brings the pet out even while the notch is closed, unless it is hidden for good.
+            let show = match self.set.pet {
+                PetWhen::Never => false,
+                PetWhen::Open => self.open || alarm,
+                PetWhen::Always => true,
+            } && !hidden;
+            let mut grab = None;
+            if self.pet.out > 0.6 {
+                let r = ui.interact(Rect::from_center_size(self.pet.pos, vec2(34.0, 34.0)), egui::Id::new("pet"), egui::Sense::click_and_drag());
+                if r.clicked() {
+                    self.pet.delight(now);
+                }
+                self.pet_held = r.dragged();
+                grab = r.interact_pointer_pos().filter(|_| r.dragged());
+                if r.hovered() {
+                    self.pet_seen = now;
+                    ctx.set_cursor_icon(if r.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+                }
+            }
+            if self.open || self.playing() {
+                self.pet_seen = now;
+            }
+            if show || self.pet.out > 0.0 {
+                let (mood, mouse) = (self.mood(now), real.or(ctx.input(|i| i.pointer.hover_pos())));
+                self.pet.step(dt, now, hook, show, mood, mouse, grab);
+                // Drawn first, so it slides out from behind the notch.
+                self.pet.draw(ui.painter(), hook, now);
+            }
+            let pet = (show || self.pet.out > 0.0).then_some(hook.x);
             // Recutting the window every frame makes it judder. While moving, one hole big enough for
             // the whole motion stays put and the smooth edge is painted inside it.
             if moving {
                 let need = s.max(goal) + vec2(24.0, 14.0);
                 let cut = self.cut.map_or(need, |c| c.max(need)).min(WINDOW - vec2(2.0 * FLARE, 0.0));
-                if self.cut != Some(cut) {
-                    self.win.shape(&outline(cx, cut.x, cut.y, FLARE, 11.0), ctx.pixels_per_point());
+                if self.cut != Some(cut) || self.cut_pet != pet.is_some() {
+                    self.cut_pet = pet.is_some();
+                    self.win.shape(&with_pet(outline(cx, cut.x, cut.y, FLARE, 11.0), pet.map(|_| cx + (cut.x / 2.0 - 58.0).max(0.0) / 2.0), (cut.x / 2.0 - 58.0).max(0.0) / 2.0), ctx.pixels_per_point());
                     self.cut = Some(cut);
                 }
             } else {
                 self.cut = None;
-                self.win.shape(&outline(cx, s.x + 2.0, s.y + 1.0, flare, round(s.y)), ctx.pixels_per_point());
+                self.win.shape(&with_pet(outline(cx, s.x + 2.0, s.y + 1.0, flare, round(s.y)), pet, 0.0), ctx.pixels_per_point());
             }
             paint_notch(ui.painter(), cx, s.x, s.y, flare, round(s.y));
             let glow = ctx.animate_bool_with_time(egui::Id::new("glow"), self.art.is_some() && (if self.open { self.tab == Tab::Music } else { self.toast.is_none() && lyric.is_some() }), 0.3);
@@ -579,6 +697,7 @@ impl eframe::App for App {
             let body = Rect::from_min_size(Pos2::new(cx - s.x / 2.0, 0.0), s);
             let clip = ui.clip_rect().intersect(body);
             let shown = ease((self.reveal - 0.2) / 0.8);
+            self.cover_at.set(None);
             if self.reveal > 0.2 {
                 let p = self.panel();
                 let full = Rect::from_min_size(Pos2::new(cx - p.x / 2.0, -8.0 * (1.0 - shown)), p);
@@ -595,7 +714,16 @@ impl eframe::App for App {
                 let row = Rect::from_min_size(body.min, vec2(s.x, s.y.min(goal.y).min(42.0)));
                 self.draw_closed(&mut c, row, lyric.as_ref(), now);
             }
-            if moving || now - self.turn.0 < 0.25 {
+            if let (Some(to), Some(a)) = (self.cover_at.get().filter(|_| self.flying()), &self.art) {
+                // One cover throughout: it grows out of the closed notch into its place, and back.
+                let from = Rect::from_center_size(body.min + vec2(17.0, 12.5), Vec2::splat(16.0));
+                let k = ease(self.reveal);
+                let r = Rect::from_min_max(from.min.lerp(to.min, k), from.max.lerp(to.max, k));
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("fly"));
+                c.set_clip_rect(clip);
+                egui::Image::new(&a.1).corner_radius((r.width() * 0.09).max(4.0) as u8).paint_at(&c, r);
+            }
+            if moving || now - self.turn.0 < 0.45 {
                 ctx.request_repaint();
             }
         });
@@ -623,6 +751,9 @@ impl App {
             let pos = l.position();
             let gliding = lrc::current(&l.lyrics, pos).is_some_and(|i| pos - l.lyrics[i].at < 0.4);
             wait = wait.min(if gliding { 0.0 } else if self.open { 0.1 } else { 0.033 });
+        }
+        if self.pet.out > 0.0 && !hidden {
+            wait = wait.min(if !self.open && self.pet.resting() && now - self.pet_seen > 14.0 { 0.07 } else { 0.0 });
         }
         if l.asking || l.lyrics_loading && self.open {
             wait = wait.min(0.1);
@@ -671,6 +802,11 @@ impl Demo {
         (l.pos, l.pos_at) = (62.0, Some(std::time::Instant::now()));
         l.lyrics = (0..30).map(|i| lrc::Line { at: i as f64 * 12.0, text: format!("Dòng lời mẫu số {}", i + 1) }).collect();
         (l.volume, l.output) = (0.62, "Loa máy tính".into());
+        let ev = |d: i64, h: u32, m: u32, len: i64, title: &str, all_day: bool| {
+            let start = (day + chrono::Duration::days(d)).and_hms_opt(h, m, 0).unwrap();
+            crate::core::ics::Event { title: title.into(), place: String::new(), start, end: start + chrono::Duration::minutes(len), all_day }
+        };
+        l.events = std::sync::Arc::new(vec![ev(-6, 9, 0, 60, "Giao ban", false), ev(0, 0, 0, 1440, "Sinh nhật Mai", true), ev(0, 19, 30, 60, "Học tiếng Nhật", false), ev(1, 9, 0, 60, "Giao ban", false), ev(2, 14, 0, 60, "Khám răng", false)]);
         l.power = Some(Power { percent: 78, plugged: true });
         l.mic = vec!["Zoom".into()];
         let hist = (0..60).map(|i| 22.0 + 14.0 * (i as f32 * 0.35).sin() + 9.0 * (i as f32 * 0.9).cos()).collect();
@@ -724,6 +860,7 @@ impl App {
                 m.playing = d.step != 0;
             }
             self.hub.lock().mic = if d.step == 11 { vec!["Zoom".into()] } else { vec![] };
+            self.set.pet = if d.step < 4 { PetWhen::Never } else { PetWhen::Always };
             self.toast = (d.step == 2).then_some((Toast::Volume { level: 0.62, muted: false }, now + 99.0));
             self.timer = (d.step == 3 || d.step == 7).then(|| Timer::start(Mode::Focus, 1500.0, now - 517.0));
         }

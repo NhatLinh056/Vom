@@ -1,5 +1,5 @@
 //! What the machine is doing right now. Background threads write it, the notch draws it.
-use crate::{core::lrc::Line, net::Weather, platform};
+use crate::{core::{ics::{self, Event}, lrc::Line}, net::Weather, platform};
 use std::{collections::VecDeque, path::PathBuf, sync::{mpsc, Arc, Mutex, MutexGuard}, time::{Duration, Instant}};
 
 #[derive(Clone, Default, PartialEq)]
@@ -67,6 +67,9 @@ pub struct Live {
     pub fullscreen: bool,
     pub weather: Option<Weather>,
     pub weather_err: String,
+    pub events: Arc<Vec<Event>>,
+    pub events_err: String,
+    pub events_loading: bool,
     pub toasts: VecDeque<Toast>,
     pub apps: Vec<(String, PathBuf)>,
     pub answer: Option<Result<String, String>>,
@@ -177,6 +180,34 @@ impl Hub {
             h.set(|l| match r {
                 Ok(w) => (l.weather, l.weather_err) = (Some(w), String::new()),
                 Err(e) => l.weather_err = e,
+            });
+        });
+    }
+
+    pub fn fetch_calendars(&self, links: Vec<String>) {
+        if links.is_empty() {
+            return self.set(|l| (l.events, l.events_err, l.events_loading) = (Default::default(), String::new(), false));
+        }
+        self.set(|l| l.events_loading = true);
+        self.go(move |h| {
+            let now = chrono::Local::now().naive_local();
+            let (from, to) = (now - chrono::Duration::days(62), now + chrono::Duration::days(400));
+            let mut all = vec![];
+            let mut err = String::new();
+            for u in &links {
+                let got = crate::net::calendar(u).and_then(|t| ics::parse(&t, from, to, |x| x.with_timezone(&chrono::Local).naive_local()).ok_or("Link này không trả về lịch.".into()));
+                match got {
+                    Ok(v) => all.extend(v),
+                    Err(e) => err = e,
+                }
+            }
+            all.sort_by_key(|e| (e.start, !e.all_day));
+            h.set(|l| {
+                // A dropped connection shouldn't blank a calendar that was already showing.
+                if err.is_empty() || !all.is_empty() {
+                    l.events = Arc::new(all);
+                }
+                (l.events_err, l.events_loading) = (err, false);
             });
         });
     }
