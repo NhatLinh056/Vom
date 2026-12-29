@@ -1,0 +1,6 @@
+//! Pure logic, no OS or UI: everything here is unit-tested.
+pub mod calc;
+pub mod lrc;
+pub mod lunar;
+pub mod task_text;
+pub mod timer;

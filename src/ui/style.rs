@@ -1,0 +1,239 @@
+//! Lacquerware: black ground, eggshell text, gold leaf for what's live, vermilion for what's urgent.
+use egui::{epaint::CornerRadius, vec2, Align2, Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Mesh, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
+use std::sync::Arc;
+
+pub const BLACK: Color32 = Color32::from_rgb(8, 7, 7);
+pub const PANEL: Color32 = Color32::from_rgb(27, 23, 21);
+pub const RAISED: Color32 = Color32::from_rgb(44, 38, 34);
+pub const SHELL: Color32 = Color32::from_rgb(240, 232, 217);
+pub const DIM: Color32 = Color32::from_rgb(163, 151, 136);
+pub const GOLD: Color32 = Color32::from_rgb(224, 179, 84);
+pub const RED: Color32 = Color32::from_rgb(232, 93, 62);
+pub const GREEN: Color32 = Color32::from_rgb(126, 184, 160);
+
+pub fn strong(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("strong".into()))
+}
+pub fn plain(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+fn read(paths: &[&str]) -> Option<FontData> {
+    paths.iter().find_map(|p| std::fs::read(p).ok()).map(FontData::from_owned)
+}
+
+pub fn install(ctx: &Context, cjk: bool) {
+    let mut f = FontDefinitions::default();
+    let mut body = vec![];
+    let mut bold = vec![];
+    let mut add = |name: &str, d: Option<FontData>, to: &mut [&mut Vec<String>]| {
+        if let Some(d) = d {
+            f.font_data.insert(name.into(), Arc::new(d));
+            to.iter_mut().for_each(|t| t.push(name.into()));
+        }
+    };
+    add("ui", read(&["C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"]), &mut [&mut body]);
+    add("ui-bold", read(&["C:\\Windows\\Fonts\\seguisb.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"]), &mut [&mut bold]);
+    if cjk {
+        // Tens of megabytes, so only once a song title needs them.
+        add("jp", read(&["C:\\Windows\\Fonts\\YuGothR.ttc", "C:\\Windows\\Fonts\\msgothic.ttc"]), &mut [&mut body, &mut bold]);
+        add("kr", read(&["C:\\Windows\\Fonts\\malgun.ttf"]), &mut [&mut body, &mut bold]);
+        add("cn", read(&["C:\\Windows\\Fonts\\msyh.ttc"]), &mut [&mut body, &mut bold]);
+    }
+    let base = f.families[&FontFamily::Proportional].clone();
+    body.extend(base.iter().cloned());
+    bold.extend(body.iter().cloned());
+    f.families.insert(FontFamily::Proportional, body);
+    f.families.insert(FontFamily::Name("strong".into()), bold);
+    ctx.set_fonts(f);
+}
+
+pub fn is_cjk(s: &str) -> bool {
+    s.chars().any(|c| matches!(c as u32, 0x1100..=0x11FF | 0x3000..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF))
+}
+
+pub fn theme(ctx: &Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|s| {
+        s.interaction.selectable_labels = false;
+        s.spacing.item_spacing = vec2(8.0, 6.0);
+        s.spacing.button_padding = vec2(10.0, 4.0);
+        s.spacing.interact_size.y = 24.0;
+        s.spacing.scroll = egui::style::ScrollStyle::thin();
+        s.text_styles.insert(egui::TextStyle::Body, plain(13.5));
+        s.text_styles.insert(egui::TextStyle::Button, plain(13.0));
+        s.text_styles.insert(egui::TextStyle::Small, plain(11.5));
+        let v = &mut s.visuals;
+        v.override_text_color = Some(SHELL);
+        v.panel_fill = Color32::TRANSPARENT;
+        v.extreme_bg_color = PANEL;
+        v.selection.bg_fill = Color32::from_rgb(105, 80, 30);
+        v.selection.stroke = Stroke::new(1.0_f32, GOLD);
+        v.slider_trailing_fill = true;
+        let r = CornerRadius::same(7);
+        for (w, bg) in [(&mut v.widgets.noninteractive, PANEL), (&mut v.widgets.inactive, RAISED), (&mut v.widgets.hovered, Color32::from_rgb(62, 54, 47)), (&mut v.widgets.active, Color32::from_rgb(78, 67, 56)), (&mut v.widgets.open, RAISED)] {
+            w.corner_radius = r;
+            w.bg_fill = bg;
+            w.weak_bg_fill = bg;
+            w.bg_stroke = Stroke::NONE;
+            w.expansion = 0.0;
+        }
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(120, 100, 66));
+    });
+}
+
+/// The notch silhouette: flush with the top edge, flaring out into it, round at the bottom.
+/// Clockwise from the top left.
+pub fn outline(cx: f32, w: f32, h: f32, flare: f32, r: f32) -> Vec<Pos2> {
+    let (l, rt) = (cx - w / 2.0, cx + w / 2.0);
+    let r = r.min(h / 2.0).min(w / 2.0);
+    let flare = flare.min(h - r);
+    let mut v = vec![];
+    let mut arc = |c: Pos2, rad: f32, a: f32, b: f32| {
+        for i in 0..=10 {
+            let t = (a + (b - a) * i as f32 / 10.0).to_radians();
+            v.push(c + vec2(t.cos(), t.sin()) * rad);
+        }
+    };
+    arc(Pos2::new(rt + flare, flare), flare, 270.0, 180.0);
+    arc(Pos2::new(rt - r, h - r), r, 0.0, 90.0);
+    arc(Pos2::new(l + r, h - r), r, 90.0, 180.0);
+    arc(Pos2::new(l - flare, flare), flare, 0.0, -90.0);
+    v
+}
+
+pub fn paint_notch(p: &egui::Painter, cx: f32, w: f32, h: f32, flare: f32, r: f32) {
+    let rad = CornerRadius { nw: 0, ne: 0, sw: r.min(h / 2.0) as u8, se: r.min(h / 2.0) as u8 };
+    p.rect_filled(Rect::from_min_size(Pos2::new(cx - w / 2.0, 0.0), vec2(w, h)), rad, BLACK);
+    for side in [-1.0, 1.0] {
+        let corner = Pos2::new(cx + side * w / 2.0, 0.0);
+        let c = corner + vec2(side * flare, flare);
+        let mut m = Mesh::default();
+        m.colored_vertex(corner, BLACK);
+        for i in 0..=12 {
+            let t = (90.0 * i as f32 / 12.0).to_radians();
+            m.colored_vertex(c + vec2(-side * t.cos(), -t.sin()) * flare, BLACK);
+        }
+        for i in 1..=12 {
+            m.add_triangle(0, i, i + 1);
+        }
+        p.add(m);
+    }
+}
+
+/// One line of text cut with an ellipsis to fit `width`. Returns the width used.
+pub fn line(ui: &Ui, pos: Pos2, align: Align2, text: &str, font: FontId, color: Color32, width: f32) -> f32 {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.replace(['\n', '\r', '\t'], " "), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    let g = ui.fonts(|f| f.layout_job(job));
+    let r = align.anchor_size(pos, g.size());
+    ui.painter().galley(r.min, g, color);
+    r.width()
+}
+
+/// Truncated label that takes its own row.
+pub fn row(ui: &mut Ui, text: &str, font: FontId, color: Color32) -> Response {
+    let h = font.size * 1.4;
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    line(ui, r.left_center(), Align2::LEFT_CENTER, text, font, color, r.width());
+    resp
+}
+
+pub fn bar(ui: &Ui, r: Rect, v: f32, color: Color32) {
+    let rad = CornerRadius::same((r.height() / 2.0) as u8);
+    ui.painter().rect_filled(r, rad, RAISED);
+    let w = (r.width() * v.clamp(0.0, 1.0)).max(if v > 0.0 { r.height() } else { 0.0 });
+    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(w, r.height())), rad, color);
+}
+
+/// A bar you can press or drag. Returns the new value while it is being moved, and whether it was let go.
+pub fn drag_bar(ui: &mut Ui, w: f32, v: f32, color: Color32) -> (Option<f32>, bool) {
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 18.0), Sense::click_and_drag());
+    let track = Rect::from_center_size(r.center(), vec2(w, if resp.hovered() || resp.dragged() { 7.0 } else { 5.0 }));
+    let at = resp.interact_pointer_pos().map(|p| ((p.x - r.left()) / r.width()).clamp(0.0, 1.0));
+    bar(ui, track, at.unwrap_or(v), color);
+    (at, resp.drag_stopped() || resp.clicked())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Icon {
+    Play,
+    Pause,
+    Next,
+    Prev,
+    Cross,
+    Pin,
+    Gear,
+    Speaker,
+    Mute,
+}
+
+pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
+    let tri = |c: Pos2, d: f32| p.add(egui::Shape::convex_polygon(vec![c + vec2(-0.45 * d, -0.6) * s, c + vec2(0.6 * d, 0.0) * s, c + vec2(-0.45 * d, 0.6) * s], col, Stroke::NONE));
+    let bar = |x: f32, w: f32, h: f32| p.rect_filled(Rect::from_center_size(c + vec2(x * s, 0.0), vec2(w * s, h * s)), CornerRadius::same(1), col);
+    let st = Stroke::new((s * 0.2).max(1.3), col);
+    match i {
+        Icon::Play => { tri(c, 1.0); }
+        Icon::Pause => { bar(-0.3, 0.3, 1.2); bar(0.3, 0.3, 1.2); }
+        Icon::Next => { tri(c - vec2(0.15 * s, 0.0), 1.0); bar(0.6, 0.2, 1.2); }
+        Icon::Prev => { tri(c + vec2(0.15 * s, 0.0), -1.0); bar(-0.6, 0.2, 1.2); }
+        Icon::Cross => {
+            for d in [vec2(0.45, 0.45), vec2(0.45, -0.45)] {
+                p.line_segment([c - d * s, c + d * s], st);
+            }
+        }
+        Icon::Pin => {
+            p.circle_filled(c - vec2(0.0, 0.25 * s), 0.38 * s, col);
+            p.line_segment([c, c + vec2(0.0, 0.7 * s)], st);
+        }
+        Icon::Gear => {
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let d = vec2(a.cos(), a.sin());
+                p.line_segment([c + d * s * 0.5, c + d * s * 0.85], Stroke::new(s * 0.28, col));
+            }
+            p.circle_stroke(c, s * 0.45, Stroke::new(s * 0.28, col));
+        }
+        Icon::Speaker | Icon::Mute => {
+            p.rect_filled(Rect::from_center_size(c - vec2(0.5 * s, 0.0), vec2(0.35, 0.5) * s), CornerRadius::ZERO, col);
+            p.add(egui::Shape::convex_polygon(vec![c + vec2(-0.4, -0.25) * s, c + vec2(0.05, -0.65) * s, c + vec2(0.05, 0.65) * s, c + vec2(-0.4, 0.25) * s], col, Stroke::NONE));
+            if i == Icon::Speaker {
+                let arc = (-4..=4).map(|k| { let a = k as f32 * 0.22; c + vec2(a.cos(), a.sin()) * 0.55 * s }).collect();
+                p.line(arc, st);
+            } else {
+                p.line_segment([c + vec2(0.3, -0.3) * s, c + vec2(0.8, 0.3) * s], st);
+                p.line_segment([c + vec2(0.3, 0.3) * s, c + vec2(0.8, -0.3) * s], st);
+            }
+        }
+    }
+}
+
+pub fn icon_button(ui: &mut Ui, i: Icon, size: f32, name: &str, on: bool) -> Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    if resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(r, CornerRadius::same((size * 0.3) as u8), RAISED);
+    }
+    icon(ui.painter(), r.center(), size * 0.27, i, if on { GOLD } else if resp.hovered() { SHELL } else { DIM });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    resp.on_hover_text(name)
+}
+
+/// A liveable accent colour from cover art; gold when the cover is grey.
+pub fn accent(img: &egui::ColorImage) -> Color32 {
+    let (mut sum, mut weight) = ([0f32; 3], 0f32);
+    for p in img.pixels.iter().step_by(37) {
+        let c = [p.r() as f32, p.g() as f32, p.b() as f32];
+        let (hi, lo) = (c.iter().cloned().fold(0.0, f32::max), c.iter().cloned().fold(255.0, f32::min));
+        let w = ((hi - lo) / 255.0).powi(2);
+        (0..3).for_each(|i| sum[i] += c[i] * w);
+        weight += w;
+    }
+    if weight < 0.5 {
+        return GOLD;
+    }
+    let c = sum.map(|x| x / weight);
+    let hi = c.iter().cloned().fold(1.0, f32::max);
+    // Bright enough to read on black.
+    let c = c.map(|x| (x / hi * 225.0) * 0.8 + 45.0);
+    Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8)
+}
