@@ -1,4 +1,5 @@
 pub mod style;
+mod probe;
 mod pet;
 mod tabs;
 
@@ -120,6 +121,7 @@ pub struct App {
     /// The message just taken down, fading out.
     gone: Option<(Toast, f64)>,
     demo: Option<Demo>,
+    probe: Option<probe::Probe>,
 }
 
 impl App {
@@ -179,6 +181,7 @@ impl App {
             to_google: true,
             day: None,
             told: HashSet::new(),
+            probe: probe::Probe::new(),
             nag_at: 20.0,
             beat: 1.0 / 60.0,
             frame_at: (Instant::now(), 0.0),
@@ -191,6 +194,9 @@ impl App {
             line: Cell::new((0, None)),
             demo: None,
         };
+        if let Some(p) = &mut app.probe {
+            p.about = app.win.about(cc.gl.as_deref());
+        }
         app.tab = app.set.shown().next().unwrap_or(Tab::Home);
         app.push_prefs();
         match demo {
@@ -853,7 +859,13 @@ impl eframe::App for App {
         // In the middle of motion, draw once per refresh and tell time by the screen. The bars and the
         // pet's swaying look the same at about 60, which spares the battery on fast screens.
         let mut t = raw.time.unwrap_or(0.0);
-        if self.frame_at.0.elapsed() < Duration::from_millis(60) && self.demo.is_none() {
+        let way = self.probe.as_ref().and_then(|p| p.way(self.frame_at.1)).map(|w| probe::WAYS[w.0]);
+        if let Some(p) = &mut self.probe {
+            p.waiting();
+            self.win.vsync(way.is_some_and(|w| w.vsync));
+            self.win.whole = way.is_some_and(|w| !w.cut);
+        }
+        if self.frame_at.0.elapsed() < Duration::from_millis(60) && self.demo.is_none() && way.is_none_or(|w| w.flush) {
             let start = Instant::now();
             let every = if self.quick { 1 } else { (self.hz / 60.0).round().max(1.0) as u32 };
             let shown = self.win.next_frame(every, self.frame_at.0);
@@ -866,6 +878,9 @@ impl eframe::App for App {
         t = t.max(self.frame_at.1 + 0.0005);
         raw.time = Some(t);
         self.frame_at = (Instant::now(), t);
+        if let Some(p) = &mut self.probe {
+            p.start(t);
+        }
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -958,6 +973,24 @@ impl eframe::App for App {
         if self.open && ctx.input(|i| i.key_pressed(Key::Escape)) {
             (self.open, self.pinned) = (false, false);
             ctx.memory_mut(|m| if let Some(f) = m.focused() { m.surrender_focus(f) });
+        }
+        if let Some(p) = &mut self.probe {
+            if self.warm >= 10 && now > 9.0 {
+                p.begin(now);
+            }
+            if let Some((way, t)) = p.way(now) {
+                // Opens, changes tab, closes to a message, over and over.
+                let step = t % 1.5;
+                self.open = step < 1.0;
+                let tab = if step < 0.5 { Tab::Home } else { Tab::Today };
+                if self.open && tab != self.tab {
+                    self.go(tab, now);
+                }
+                self.toast = Some((Toast::Info { title: "Đang đo độ mượt, đừng bấm gì".into(), detail: format!("Phần {} trên {}", way + 1, probe::WAYS.len()) }, now + 0.3));
+                ctx.request_repaint();
+            } else if self.toast.as_ref().is_some_and(|t| matches!(&t.0, Toast::Info { title, .. } if title.starts_with("Đang đo"))) {
+                (self.open, self.toast) = (false, Some((Toast::Info { title: "Đo xong rồi, cảm ơn nhé".into(), detail: "Cứ dùng bình thường".into() }, now + 5.0)));
+            }
         }
         let alarm = matches!(self.toast, Some((Toast::Alarm { .. }, _)));
         let hidden = full && self.set.hide_on_fullscreen && !self.open && !alarm;
@@ -1105,6 +1138,11 @@ impl eframe::App for App {
             }
         });
         self.schedule(ctx, now, hidden);
+        if let Some(mut p) = self.probe.take() {
+            p.cut(std::mem::take(&mut self.win.spent));
+            p.end(now, self.hz, || format!("{:?} open {} size {:.0}x{:.0} toast {} music {} pet {:.1} quick {}", self.tab, self.open, self.size.x, self.size.y, self.toast.is_some(), self.playing(), self.pet.out, self.quick));
+            self.probe = Some(p);
+        }
         self.run_demo(ctx, now);
     }
 }

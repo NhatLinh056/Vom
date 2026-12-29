@@ -9,7 +9,7 @@ use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Foundation::*,
-        Graphics::{Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO}, Gdi::*},
+        Graphics::{Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO}, Gdi::*, OpenGL::wglGetProcAddress},
         Media::Audio::{eConsole, eRender, Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE, AUDIO_VOLUME_NOTIFICATION_DATA},
         Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
         System::{Com::{StructuredStorage::PROPVARIANT, *}, Variant::VT_LPWSTR, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::{CF_HDROP, CF_UNICODETEXT}, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, Performance::{QueryPerformanceCounter, QueryPerformanceFrequency}, SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS}, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
@@ -28,6 +28,10 @@ pub struct Window {
     placed: Option<(usize, i32, i32, bool, Instant)>,
     shape: Vec<(i32, i32)>,
     _tray: Option<tray_icon::TrayIcon>,
+    /// For measuring: leave the window uncut, and time spent on its outline and place.
+    pub whole: bool,
+    pub spent: Duration,
+    synced: Option<bool>,
 }
 
 static NOTCH: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -56,7 +60,7 @@ impl Window {
         };
         smooth();
         NOTCH.store(hwnd.0 as isize, Ordering::Relaxed);
-        Self { hwnd, placed: None, shape: vec![], _tray: tray(hub) }
+        Self { hwnd, placed: None, shape: vec![], _tray: tray(hub), whole: false, spent: Duration::ZERO, synced: None }
     }
 
     /// Centres the window on the top edge of the chosen screen, or parks it above the screen.
@@ -121,6 +125,9 @@ impl Window {
 
     /// Cuts the window to the notch outline; clicks outside it reach whatever is underneath.
     pub fn shape(&mut self, outline: &[egui::Pos2], ppp: f32) {
+        let began = Instant::now();
+        let all = [egui::pos2(0.0, 0.0), egui::pos2(540.0, 0.0), egui::pos2(540.0, 340.0), egui::pos2(0.0, 340.0)];
+        let outline = if self.whole { &all[..] } else { outline };
         let pts: Vec<(i32, i32)> = outline.iter().map(|p| ((p.x * ppp).round() as i32, (p.y * ppp).round() as i32)).collect();
         if pts == self.shape {
             return;
@@ -134,6 +141,48 @@ impl Window {
             }
         }
         self.shape = pts;
+        self.spent += began.elapsed();
+    }
+
+    /// Makes the graphics driver wait for the screen, or not. Only for measuring.
+    pub fn vsync(&mut self, on: bool) {
+        if self.synced == Some(on) {
+            return;
+        }
+        self.synced = Some(on);
+        unsafe {
+            if let Some(f) = wglGetProcAddress(windows::core::s!("wglSwapIntervalEXT")) {
+                let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+                set(on as i32);
+            }
+        }
+    }
+
+    /// The machine as far as drawing goes: graphics driver, screens, power.
+    pub fn about(&self, gl: Option<&eframe::glow::Context>) -> String {
+        use eframe::glow::{HasContext, RENDERER, VENDOR, VERSION};
+        let mut s = format!("vom {}\n", env!("CARGO_PKG_VERSION"));
+        if let Some(gl) = gl {
+            for k in [VENDOR, RENDERER, VERSION] {
+                s += &format!("gl {}\n", unsafe { gl.get_parameter_string(k) });
+            }
+        }
+        for i in 0..8 {
+            let mut d = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+            unsafe {
+                if !EnumDisplayDevicesW(None, i, &mut d, 0).as_bool() {
+                    break;
+                }
+                let mut m = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+                if EnumDisplaySettingsW(PCWSTR(d.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut m).as_bool() {
+                    let end = d.DeviceString.iter().position(|c| *c == 0).unwrap_or(0);
+                    s += &format!("screen {} {}x{} {} Hz\n", String::from_utf16_lossy(&d.DeviceString[..end]), m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency);
+                }
+            }
+        }
+        let mut p = SYSTEM_POWER_STATUS::default();
+        let _ = unsafe { GetSystemPowerStatus(&mut p) };
+        s + &format!("scales {:?}\nplugged {} saver {}\ncores {}\n", screens().iter().map(|x| x.1).collect::<Vec<_>>(), p.ACLineStatus, p.SystemStatusFlag, std::thread::available_parallelism().map_or(0, |n| n.get()))
     }
 
     pub fn drag_out(&self, frame: &eframe::Frame, file: &Path) -> bool {
