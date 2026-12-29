@@ -107,23 +107,29 @@ pub fn outline(cx: f32, w: f32, h: f32, flare: f32, r: f32) -> Vec<Pos2> {
     v
 }
 
+/// The notch in one piece, every edge softened over one real pixel.
 pub fn paint_notch(p: &egui::Painter, cx: f32, w: f32, h: f32, flare: f32, r: f32) {
-    let rad = CornerRadius { nw: 0, ne: 0, sw: r.min(h / 2.0) as u8, se: r.min(h / 2.0) as u8 };
-    p.rect_filled(Rect::from_min_size(Pos2::new(cx - w / 2.0, 0.0), vec2(w, h)), rad, BLACK);
-    for side in [-1.0, 1.0] {
-        let corner = Pos2::new(cx + side * w / 2.0, 0.0);
-        let c = corner + vec2(side * flare, flare);
-        let mut m = Mesh::default();
-        m.colored_vertex(corner, BLACK);
-        for i in 0..=12 {
-            let t = (90.0 * i as f32 / 12.0).to_radians();
-            m.colored_vertex(c + vec2(-side * t.cos(), -t.sin()) * flare, BLACK);
-        }
-        for i in 1..=12 {
-            m.add_triangle(0, i, i + 1);
-        }
-        p.add(m);
+    let v = outline(cx, w, h, flare, r);
+    let (n, half) = (v.len(), 0.5 / p.ctx().pixels_per_point());
+    let mut m = Mesh::default();
+    for i in 0..n {
+        let d = v[(i + 1).min(n - 1)] - v[i.saturating_sub(1)];
+        let out = vec2(d.y, -d.x).normalized() * half;
+        m.colored_vertex(v[i] - out, BLACK);
+        m.colored_vertex(v[i] + out, Color32::TRANSPARENT);
     }
+    let at = |i: usize, outer: u32| i as u32 * 2 + outer;
+    for i in 1..n {
+        m.add_triangle(at(i - 1, 0), at(i - 1, 1), at(i, 0));
+        m.add_triangle(at(i - 1, 1), at(i, 0), at(i, 1));
+    }
+    // Left and right mirror each other, so the inside is a ladder of level rungs.
+    for i in 1..n / 2 {
+        let (a, b, c, d) = (at(i - 1, 0), at(n - i, 0), at(i, 0), at(n - 1 - i, 0));
+        m.add_triangle(a, b, c);
+        m.add_triangle(b, c, d);
+    }
+    p.add(m);
 }
 
 /// The cover's colour rising faintly from the bottom edge.
@@ -175,6 +181,14 @@ pub fn line(ui: &Ui, pos: Pos2, align: Align2, text: &str, font: FontId, color: 
     let r = align.anchor_size(pos, g.size());
     ui.painter().galley(r.min, g, color);
     r.width()
+}
+
+/// `line` centred on `pos` and left alone by the pixel grid, for text that moves.
+pub fn drift(ui: &Ui, pos: Pos2, text: &str, font: FontId, color: Color32, width: f32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.replace(['\n', '\r', '\t'], " "), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    let g = ui.fonts(|f| f.layout_job(job));
+    ui.painter().galley(pos - g.size() / 2.0, g, color);
 }
 
 /// Truncated label that takes its own row.
@@ -245,6 +259,8 @@ pub enum Icon {
     Tray,
     Calendar,
     Lines,
+    Eye,
+    EyeOff,
 }
 
 pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
@@ -308,6 +324,15 @@ pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
         Icon::Lines => {
             for (y, w) in [(-0.6, 0.45), (-0.05, 0.8), (0.5, 0.6)] {
                 path(&[(-0.8, y), (-0.8 + 2.0 * w, y)], false);
+            }
+        }
+        Icon::Eye | Icon::EyeOff => {
+            let lid = |up: f32| (0..=8).map(|k| { let x = k as f32 / 4.0 - 1.0; (x * 0.95, up * 0.62 * (1.0 - x * x)) }).collect::<Vec<_>>();
+            path(&lid(-1.0), false);
+            path(&lid(1.0), false);
+            p.circle_filled(c, 0.26 * s, col);
+            if i == Icon::EyeOff {
+                path(&[(-0.75, 0.75), (0.75, -0.75)], false);
             }
         }
         Icon::Speaker | Icon::Mute => {

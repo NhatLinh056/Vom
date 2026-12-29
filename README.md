@@ -2,6 +2,8 @@
 
 App "notch" ở mép trên màn hình cho Windows 10/11, viết bằng Rust. Rê chuột lên để mở, rời chuột để đóng, Alt+` để mở và giữ, bấm lần nữa để đóng.
 
+Mở bản mới thì bản đang chạy tự lưu và nhường chỗ, không cần thoát tay.
+
 Trong Cài đặt: bấm một tab để ẩn hoặc hiện, kéo để đổi thứ tự.
 
 Đây là bản viết mới từ đầu, lấy cảm hứng từ thể loại app notch như Nusa. Không dùng code, hình hay chữ của Nusa.
@@ -21,6 +23,8 @@ Nâng cao, để thêm sự kiện bằng cách gõ ở tab Hôm nay và cập n
 ## Lời bài hát
 
 Lời lấy từ LRCLIB và chạy theo vị trí mà app nhạc báo cho Windows. App nào không báo vị trí thì Vòm tự đếm từ lúc bài hiện ra. Lệch thì bấm vào câu đang hát (lăn chuột để tìm câu) hoặc đổi sang bản lời khác.
+
+Hình con mắt trong tab Nhạc tắt hẳn phần nhạc trên notch thu nhỏ.
 
 ## Đóm
 

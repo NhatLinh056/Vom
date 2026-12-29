@@ -171,7 +171,11 @@ impl Live {
             return t + run;
         }
         self.sought = None;
-        told
+        // Reports wander by a fraction of a second. Following each one would shake the lyrics, so small
+        // differences are worked off a little at a time.
+        let here = self.position();
+        let off = told - here;
+        if self.pos_at.is_some() && off.abs() < 0.4 { here + off * 0.2 } else { told }
     }
     pub fn toast(&mut self, t: Toast) {
         // A volume drag sends dozens: only the latest matters.
@@ -470,10 +474,12 @@ mod tests {
     }
     #[test]
     fn a_seek_holds() {
-        let mut l = Live::default();
+        let mut l = Live { media: Some(Media { playing: true, ..Default::default() }), ..Default::default() };
         l.seek_to(90.0);
         assert!((l.settle(12.0) - 90.0).abs() < 0.2, "the player still says the old place");
-        assert_eq!(l.settle(90.4), 90.4);
+        let near = l.settle(90.3);
+        assert!(near > 89.9 && near < 90.2, "small differences are eased into: {near}");
+        assert_eq!(l.settle(95.0), 95.0);
         assert_eq!(l.settle(12.0), 12.0, "once caught up, it is believed again");
         l.sought = Some((90.0, Instant::now() - Duration::from_secs(3)));
         assert_eq!(l.settle(12.0), 12.0, "a player that refused the seek wins in the end");

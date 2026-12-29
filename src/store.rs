@@ -45,6 +45,8 @@ pub struct Settings {
     /// The person's quick on and off for seeing lyrics at all.
     pub show_lyrics: bool,
     pub lyrics_in_notch: bool,
+    /// Show what is playing on the closed notch.
+    pub music_in_notch: bool,
     pub popups: bool,
     pub privacy_dots: bool,
     pub autostart: bool,
@@ -78,6 +80,7 @@ impl Default for Settings {
             lyrics: true,
             show_lyrics: true,
             lyrics_in_notch: true,
+            music_in_notch: true,
             popups: true,
             privacy_dots: true,
             autostart: false,

@@ -195,12 +195,26 @@ fn tray(hub: &Hub) -> Option<tray_icon::TrayIcon> {
     TrayIconBuilder::new().with_icon(icon).with_tooltip("Vòm").with_menu(Box::new(menu)).build().ok()
 }
 
+/// True once this is the only Vòm. One already running, such as an older version, is asked to close.
 pub fn single_instance() -> bool {
-    unsafe {
-        // The handle is kept open on purpose: it is what marks the app as running.
-        let h = CreateMutexW(None, false, w!("Local\\VomNotchSingleInstance"));
-        !(h.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS)
+    for turn in 0..50 {
+        unsafe {
+            // The handle is kept open on purpose: it is what marks the app as running.
+            let h = CreateMutexW(None, false, w!("Local\\VomNotchSingleInstance"));
+            let Ok(h) = h else { return true };
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                return true;
+            }
+            let _ = CloseHandle(h);
+            if turn % 10 == 0 {
+                if let Ok(old) = FindWindowW(w!("Window Class"), w!("Vòm")) {
+                    let _ = PostMessageW(Some(old), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+        sleep(Duration::from_millis(100));
     }
+    false
 }
 
 // ---------- background watchers ----------
@@ -218,7 +232,11 @@ pub fn start(hub: &Hub, rx: mpsc::Receiver<MediaCmd>, audio: mpsc::Receiver<Audi
     hub.go(hotkey_loop);
     watch_power(hub);
     hub.go(|h| {
-        let _ = brightness_loop(&h);
+        // Machines without a built-in screen have nothing to say here, so ask again only now and then.
+        loop {
+            let _ = brightness_loop(&h);
+            sleep(Duration::from_secs(120));
+        }
     });
 }
 

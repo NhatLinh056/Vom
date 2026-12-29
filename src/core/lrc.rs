@@ -37,9 +37,28 @@ pub fn current(lines: &[Line], pos: f64) -> Option<usize> {
     lines.partition_point(|l| l.at <= pos).checked_sub(1)
 }
 
+/// Like `current`, but a position that wobbles around the start of a line doesn't flip back and forth.
+pub fn follow(lines: &[Line], pos: f64, was: Option<usize>) -> Option<usize> {
+    let now = current(lines, pos);
+    match was {
+        Some(w) if now == w.checked_sub(1) && lines.get(w).is_some_and(|l| l.at - pos < 0.8) => Some(w),
+        _ => now,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn does_not_flicker() {
+        let l: Vec<Line> = (0..5).map(|i| Line { at: i as f64 * 10.0, text: i.to_string() }).collect();
+        assert_eq!(follow(&l, 20.1, Some(1)), Some(2));
+        assert_eq!(follow(&l, 19.8, Some(2)), Some(2), "a small step back is only noise");
+        assert_eq!(follow(&l, 15.0, Some(2)), Some(1), "a real one is not");
+        assert_eq!(follow(&l, 3.0, Some(4)), Some(0));
+        assert_eq!(follow(&l, -0.2, Some(0)), Some(0));
+        assert_eq!(follow(&l[..2], 25.0, Some(4)), Some(1), "another song's lines");
+    }
     #[test]
     fn parses_and_seeks() {
         let l = parse("[ar:someone]\n[00:10.50] line A\n[00:05.00][01:00.00] line B\n[00:20.00]\nno stamp\n[é:1] x");

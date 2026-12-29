@@ -1,5 +1,5 @@
 use super::{icon_of, name_of, style::*, App};
-use crate::{core::{lrc, lunar, task_text, timer::{Mode, Timer}}, google, live::{AudioCmd, MediaCmd, Toast}, net, platform, store::{self, PetWhen, Tab, Task}};
+use crate::{core::{lunar, task_text, timer::{Mode, Timer}}, google, live::{AudioCmd, MediaCmd, Toast}, net, platform, store::{self, PetWhen, Tab, Task}};
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, Key, Layout, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2};
 use std::path::PathBuf;
@@ -207,17 +207,29 @@ impl App {
             (l.media.clone(), l.position(), l.sung(), l.volume, l.muted, l.output.clone())
         };
         let accent = self.accent();
+        let line = { let l = self.hub.lock(); self.line_now(&l) };
         fields(ui, &[204.0, 208.0], 16.0, |i, ui| {
             if i == 1 {
-                return self.lyrics(ui, sung, accent);
+                return self.lyrics(ui, sung, line, accent);
             }
             ui.horizontal_top(|ui| {
                 self.cover(ui, 56.0);
+                let at = ui.max_rect().right_top() + vec2(-11.0, 14.0);
                 ui.vertical(|ui| {
+                    ui.set_max_width(ui.available_width() - if m.is_some() { 24.0 } else { 0.0 });
                     ui.add_space(4.0);
                     row(ui, m.as_ref().map_or("Chưa có nhạc", |m| &m.title), strong(13.5), SHELL);
                     row(ui, m.as_ref().map_or("Bật ở app nào cũng được", |m| &m.artist), plain(12.0), DIM);
                 });
+                if m.is_none() {
+                    return;
+                }
+                let on = self.set.music_in_notch;
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(at, Vec2::splat(22.0))).id_salt("eye"));
+                if icon_button(&mut c, if on { Icon::Eye } else { Icon::EyeOff }, 22.0, if on { "Đang hiện nhạc khi notch thu nhỏ. Bấm để ẩn" } else { "Đang ẩn nhạc khi notch thu nhỏ. Bấm để hiện" }, false).clicked() {
+                    self.set.music_in_notch = !on;
+                    self.set_dirty = true;
+                }
             });
             if let Some(m) = m.as_ref().filter(|m| m.dur > 0.0) {
                 let v = self.seek.unwrap_or((pos / m.dur) as f32);
@@ -276,7 +288,7 @@ impl App {
         });
     }
 
-    fn lyrics(&mut self, ui: &mut Ui, pos: f64, accent: Color32) {
+    fn lyrics(&mut self, ui: &mut Ui, pos: f64, cur: Option<usize>, accent: Color32) {
         if !self.set.show_lyrics {
             return note(ui, "Lời đang ẩn.");
         }
@@ -293,15 +305,24 @@ impl App {
             }
             return;
         }
-        let cur = lrc::current(&l.lyrics, pos);
         let area = ui.available_rect_before_wrap();
         let step = 24.0;
-        // Glide over the first third of a second of each line.
-        let k = cur.map_or(0.0, |i| i as f32 - (1.0 - ((pos - l.lyrics[i].at) / 0.35).clamp(0.0, 1.0) as f32).powi(3));
+        // Glides to the line being sung, wherever it was; from far away it starts a few lines off.
+        let to = cur.map_or(0.0, |i| i as f32);
+        let id = egui::Id::new("lyric line");
+        let from = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(to);
+        if (from - to).abs() > 4.0 {
+            ui.ctx().data_mut(|d| d.insert_temp(id, to + (from - to).signum() * 4.0));
+        }
+        let k = glide(ui.ctx(), id, to, 9.0);
+        let at_line = k;
         let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
         // Scroll to look around, press the line being sung to line the lyrics up with it.
         let resp = ui.interact(area, ui.id().with("lyrics"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let now = ui.input(|i| i.time);
+        if k != to {
+            self.line_at = now;
+        }
         if resp.hovered() {
             let by = ui.input(|i| i.smooth_scroll_delta.y);
             if by != 0.0 {
@@ -328,11 +349,20 @@ impl App {
                 continue;
             }
             let fade = (1.0 - ((y - area.center().y).abs() / (area.height() * 0.55)).powi(2)).clamp(0.0, 1.0);
-            let (f, c) = if Some(i) == cur { (strong(14.0), accent) } else { (plain(12.5), if Some(i) == over { SHELL } else { DIM }) };
+            // Lines grow and light up as they come into place, instead of switching.
+            let lit = if cur.is_some() { (1.0 - (i as f32 - at_line).abs()).clamp(0.0, 1.0) } else { 0.0 };
+            let rest = if Some(i) == over { SHELL } else { DIM };
+            let c: Color32 = egui::lerp(egui::Rgba::from(rest)..=egui::Rgba::from(accent), lit).into();
+            let f = strong(14.0);
             let mut job = egui::text::LayoutJob::simple_singleline(if x.text.is_empty() { "· · ·".into() } else { x.text.clone() }, f, c.gamma_multiply(fade));
-            job.wrap = egui::text::TextWrapping::truncate_at_width(area.width() - if Some(i) == over && over != cur { 78.0 } else { 0.0 });
+            // A long line shrinks to fit before it gives up its end.
+            let (room, least) = (area.width() - if Some(i) == over && over != cur { 78.0 } else { 0.0 }, 0.74);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(room / least);
             let g = p.layout_job(job);
-            p.galley(pos2(area.left(), y - g.size().y / 2.0), g, c);
+            let size = (0.88 + 0.12 * lit).min(room / g.size().x.max(1.0));
+            let mut text = egui::Shape::galley(pos2(0.0, -g.size().y / 2.0), g, c);
+            text.transform(egui::emath::TSTransform::new(vec2(area.left(), y), size));
+            p.add(text);
         }
     }
 
@@ -599,7 +629,11 @@ impl App {
             for (i, f) in self.data.shelf.iter().enumerate() {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, 32.0), Sense::click_and_drag());
                 ui.painter().rect_filled(r, 9, if resp.hovered() { RAISED } else { PANEL });
-                let ext = f.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or(if f.is_dir() { "MỤC".into() } else { "FILE".into() });
+                // Asked once per file: a drive that is slow to answer must not hold up every frame.
+                let ext = f.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_else(|| {
+                    let dir = ui.ctx().data_mut(|d| *d.get_temp_mut_or_insert_with(egui::Id::new(("dir", f)), || f.is_dir()));
+                    if dir { "MỤC".into() } else { "FILE".into() }
+                });
                 line(ui, r.left_center() + vec2(24.0, 0.0), Align2::CENTER_CENTER, &ext, strong(10.0), GOLD, 40.0);
                 line(ui, r.left_top() + vec2(48.0, 10.5), Align2::LEFT_CENTER, &f.file_name().unwrap_or_default().to_string_lossy(), plain(12.5), SHELL, r.width() - 180.0);
                 line(ui, r.left_top() + vec2(48.0, 23.0), Align2::LEFT_CENTER, &f.parent().unwrap_or(f).to_string_lossy(), plain(10.0), DIM, r.width() - 180.0);
@@ -843,7 +877,7 @@ impl App {
             ui.columns(2, |c| {
                 let ui = &mut c[0];
                 let s = &mut self.set;
-                for (v, t) in [(&mut s.open_on_hover, "Rê chuột vào là mở"), (&mut s.hide_on_fullscreen, "Ẩn khi có app toàn màn hình"), (&mut s.popups, "Hiện âm lượng, sạc, tai nghe"), (&mut s.privacy_dots, "Chấm báo micro và camera"), (&mut s.lyrics, "Tìm lời bài hát trên LRCLIB"), (&mut s.lyrics_in_notch, "Hiện câu đang hát trên notch")] {
+                for (v, t) in [(&mut s.open_on_hover, "Rê chuột vào là mở"), (&mut s.hide_on_fullscreen, "Ẩn khi có app toàn màn hình"), (&mut s.popups, "Hiện âm lượng, sạc, tai nghe"), (&mut s.privacy_dots, "Chấm báo micro và camera"), (&mut s.lyrics, "Tìm lời bài hát trên LRCLIB"), (&mut s.lyrics_in_notch, "Hiện câu đang hát trên notch"), (&mut s.music_in_notch, "Hiện nhạc khi notch thu nhỏ")] {
                     dirty |= switch(ui, v, t);
                 }
                 if switch(ui, &mut s.autostart, "Chạy cùng Windows") {

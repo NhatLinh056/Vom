@@ -111,6 +111,12 @@ pub struct App {
     quick: bool,
     /// What the closed notch is showing and since when, so new content fades in.
     face: (u8, f64),
+    /// The lyric line on the closed notch.
+    ticker: Ticker,
+    /// When the open lyrics last moved on a line.
+    line_at: f64,
+    /// Which line was last being sung, and of which song.
+    line: Cell<(u64, Option<usize>)>,
     /// The message just taken down, fading out.
     gone: Option<(Toast, f64)>,
     demo: Option<Demo>,
@@ -180,6 +186,9 @@ impl App {
             quick: false,
             face: (0, -9.0),
             gone: None,
+            ticker: Ticker::default(),
+            line_at: -9.0,
+            line: Cell::new((0, None)),
             demo: None,
         };
         app.tab = app.set.shown().next().unwrap_or(Tab::Home);
@@ -411,7 +420,7 @@ impl App {
 
     /// Opening the notch because it says something is undone should land on that thing.
     fn face_tasks(&mut self) {
-        let asked = matches!(self.toast, Some((Toast::Alarm { .. }, _))) || (self.timer.is_none() && !self.playing());
+        let asked = matches!(self.toast, Some((Toast::Alarm { .. }, _))) || (self.timer.is_none() && !self.playing_shown());
         if asked && self.set.shown().any(|t| t == Tab::Today) && !self.data.late(Local::now().naive_local()).is_empty() {
             (self.tab, self.day, self.month) = (Tab::Today, None, 0);
             // Seen now, so it needn't come back when the notch closes.
@@ -506,6 +515,19 @@ impl App {
         self.hub.lock().media.as_ref().is_some_and(|m| m.playing)
     }
 
+    /// Music that the closed notch should show.
+    fn playing_shown(&self) -> bool {
+        self.set.music_in_notch && self.playing()
+    }
+
+    /// The line being sung, steady against a wobbling position.
+    fn line_now(&self, l: &crate::live::Live) -> Option<usize> {
+        let (song, was) = self.line.get();
+        let i = lrc::follow(&l.lyrics, l.sung(), was.filter(|_| song == l.song));
+        self.line.set((l.song, i));
+        i
+    }
+
     fn low_battery(&self) -> Option<u8> {
         self.hub.lock().power.filter(|b| b.percent <= 20 && !b.plugged).map(|b| b.percent)
     }
@@ -517,17 +539,17 @@ impl App {
     }
 
     /// Size of the notch when it is closed.
-    fn closed_size(&self, ui: &Ui, lyric: Option<&(String, f64)>) -> Vec2 {
+    fn closed_size(&self, ui: &Ui, lyric: Option<&String>) -> Vec2 {
         if let Some((t, _)) = &self.toast {
             return toast_size(ui, t);
         }
-        let playing = self.playing();
+        let playing = self.playing_shown();
         let late = self.late_face();
         // Room for the red count beside whatever else is showing.
         let extra = if late.is_some() { 1.0 } else { 0.0 };
         match lyric {
-            Some((t, _)) if self.timer.is_none() => {
-                let w = ui.fonts(|f| f.layout_no_wrap(t.clone(), plain(12.5), SHELL).size().x);
+            Some(_) if self.timer.is_none() => {
+                let w = self.ticker.wide;
                 vec2((w + 84.0 + 32.0 * extra).clamp(150.0, 440.0), 26.0)
             }
             _ if self.timer.is_some() => vec2(136.0 + 20.0 * extra, 24.0),
@@ -561,7 +583,7 @@ impl App {
             Some((Toast::Info { .. }, _)) => 3,
             Some((Toast::Alarm { .. }, _)) => 4,
             None if self.timer.is_some() => 5,
-            None if self.playing() => if lyric { 6 } else { 7 },
+            None if self.playing_shown() => if lyric { 6 } else { 7 },
             None if self.late_face().is_some() => 8,
             None if self.low_battery().is_some() => 9,
             None => 0,
@@ -570,17 +592,16 @@ impl App {
 
     /// The cover art is between its closed and open places.
     pub fn flying(&self) -> bool {
-        self.reveal > 0.0 && self.reveal < 1.0 && self.art.is_some() && self.timer.is_none() && self.toast.is_none() && matches!(self.tab, Tab::Home | Tab::Music) && self.playing()
+        self.reveal > 0.0 && self.reveal < 1.0 && self.art.is_some() && self.timer.is_none() && self.toast.is_none() && matches!(self.tab, Tab::Home | Tab::Music) && self.playing_shown()
     }
 
-    /// The line being sung and how many seconds ago it began.
-    fn lyric_now(&self) -> Option<(String, f64)> {
+    /// The line to show on the closed notch.
+    fn lyric_now(&self) -> Option<String> {
         let l = self.hub.lock();
-        if !self.set.show_lyrics || !self.set.lyrics_in_notch || !l.media.as_ref().is_some_and(|m| m.playing) {
+        if !self.set.music_in_notch || !self.set.show_lyrics || !self.set.lyrics_in_notch || !l.media.as_ref().is_some_and(|m| m.playing) {
             return None;
         }
-        let pos = l.sung();
-        lrc::current(&l.lyrics, pos).map(|i| (l.lyrics[i].text.clone(), pos - l.lyrics[i].at)).filter(|x| !x.0.is_empty())
+        self.line_now(&l).map(|i| l.lyrics[i].text.clone()).filter(|x| !x.is_empty())
     }
 
     fn draw_toast(&self, ui: &mut Ui, r: Rect, t: &Toast) {
@@ -612,7 +633,7 @@ impl App {
             }
     }
 
-    fn draw_closed(&self, ui: &mut Ui, r: Rect, lyric: Option<&(String, f64)>, now: f64) {
+    fn draw_closed(&self, ui: &mut Ui, r: Rect, lyric: Option<&String>, now: f64) {
         if let Some((t, _)) = &self.toast {
             return self.draw_toast(ui, r, t);
         }
@@ -626,7 +647,7 @@ impl App {
                 p.circle_filled(c, size + 5.0 * ease(k), RED.gamma_multiply(0.45 * (1.0 - k)));
             }
         };
-        let (low, playing) = (self.low_battery(), self.playing());
+        let (low, playing) = (self.low_battery(), self.playing_shown());
         let mid = r.center().y - 0.5;
         let (left, right) = (r.left() + 9.0, r.right() - 10.0);
         let mut dots = r.center().x - 2.0;
@@ -642,10 +663,16 @@ impl App {
                 Some(a) => egui::Image::new(&a.1).corner_radius(4).paint_at(ui, cover),
                 None => { p.rect_filled(cover, 4, RAISED); }
             }
-            if let Some((t, age)) = lyric {
-                // Each new line rises into place.
-                let k = ease((*age / 0.3) as f32);
-                line(ui, Pos2::new(r.center().x, mid + (1.0 - k) * 6.0), Align2::CENTER_CENTER, t, plain(12.5), SHELL.gamma_multiply(k), r.width() - if late.is_some() { 106.0 } else { 74.0 });
+            if lyric.is_some() {
+                // Each new line rises into place as the last one leaves upwards. Both are laid out at the
+                // width the notch is heading for: refitting them to every step of the way would flicker.
+                let t = &self.ticker;
+                let k = ease(((now - t.since) / Ticker::TURN) as f32);
+                let room = t.wide.min(if late.is_some() { 324.0 } else { 356.0 }) + 1.0;
+                if k < 1.0 {
+                    drift(ui, Pos2::new(r.center().x, mid - k * 10.0), &t.old, plain(12.5), SHELL.gamma_multiply((1.0 - k * 1.6).max(0.0)), room.max(t.was));
+                }
+                drift(ui, Pos2::new(r.center().x, mid + (1.0 - k) * 10.0), &t.text, plain(12.5), SHELL.gamma_multiply(k), room);
                 dots = left + 23.0;
             }
             for i in 0..4 {
@@ -768,6 +795,35 @@ fn with_pet(mut shape: Vec<Pos2>, at: Option<f32>, spread: f32) -> Vec<Pos2> {
     let y = bottom - 3.0;
     shape.splice(22..22, [Pos2::new(r, y), Pos2::new(r, bottom + pet::DROP), Pos2::new(l, bottom + pet::DROP), Pos2::new(l, y)]);
     shape
+}
+
+/// The lyric line on the closed notch and the one it replaced.
+#[derive(Default)]
+struct Ticker {
+    text: String,
+    old: String,
+    since: f64,
+    /// Room given to the words, now and before the last change.
+    wide: f32,
+    was: f32,
+}
+
+impl Ticker {
+    const TURN: f64 = 0.36;
+
+    fn show(&mut self, text: Option<&str>, now: f64, measure: impl Fn(&str) -> f32) {
+        let text = text.unwrap_or_default();
+        if text == self.text {
+            return;
+        }
+        self.old = std::mem::replace(&mut self.text, text.into());
+        (self.since, self.was) = (now, self.wide);
+        let need = measure(text).min(356.0);
+        // The notch keeps its size for lines of about the same length instead of twitching at each one.
+        if self.old.is_empty() || need > self.wide || need < self.wide - 90.0 {
+            self.wide = need;
+        }
+    }
 }
 
 /// Wide enough for the words, within reason.
@@ -912,6 +968,7 @@ impl eframe::App for App {
         }
 
         let lyric = self.lyric_now();
+        self.ticker.show(lyric.as_deref(), now, |t| ctx.fonts(|f| f.layout_no_wrap(t.into(), plain(12.5), SHELL).size().x));
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
             // Drawing each tab once, unseen, readies every letter so the first opening doesn't stutter.
             if self.warm < 10 && self.demo.is_none() {
@@ -1041,7 +1098,7 @@ impl eframe::App for App {
                 c.set_clip_rect(clip);
                 egui::Image::new(&a.1).corner_radius((r.width() * 0.09).max(4.0) as u8).paint_at(&c, r);
             }
-            self.quick = moving || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.toast.is_some() && !self.guiding || self.gone.is_some() || self.pet_held || self.pet.greeting(now)
+            self.quick = moving || now - self.ticker.since < 0.4 || now - self.line_at < 0.5 || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.toast.is_some() && !self.guiding || self.gone.is_some() || self.pet_held || self.pet.greeting(now)
                 || ctx.input(|i| i.pointer.any_down() || i.pointer.is_moving() || i.smooth_scroll_delta != Vec2::ZERO);
             if moving || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.gone.is_some() {
                 ctx.request_repaint();
@@ -1072,11 +1129,12 @@ impl App {
             wait = wait.min(1.05);
         }
         let l = self.hub.lock();
-        if l.media.as_ref().is_some_and(|m| m.playing) && !hidden {
-            // About 60 a second for the closed notch's bars; the open lyrics need full speed only as a line changes.
+        if l.media.as_ref().is_some_and(|m| m.playing) && !hidden && (self.open || self.set.music_in_notch) {
+            // About 60 a second for the closed notch's bars. The open panel wakes for the next line, which then
+            // asks for its own frames while it glides.
             let pos = l.sung();
-            let gliding = lrc::current(&l.lyrics, pos).is_some_and(|i| pos - l.lyrics[i].at < 0.4);
-            wait = wait.min(if gliding { 0.0 } else if self.open { 0.1 } else { 0.0 });
+            let next = l.lyrics.get(lrc::current(&l.lyrics, pos).map_or(0, |i| i + 1)).map_or(9.0, |n| (n.at - pos).max(0.0));
+            wait = wait.min(if self.open { next.clamp(0.004, 0.1) } else { 0.0 });
         }
         if self.pet.out > 0.0 && !hidden {
             wait = wait.min(if !self.open && self.pet.resting() && now - self.pet_seen > 14.0 { 0.07 } else { 0.0 });
@@ -1103,10 +1161,10 @@ struct Demo {
     asked: bool,
 }
 
-const SHOTS: [(&str, Option<Tab>); 19] = [
+const SHOTS: [(&str, Option<Tab>); 20] = [
     ("01-ranh", None), ("02-loi-nhac", None), ("03-am-luong", None), ("04-hen-gio", None),
     ("05-nha", Some(Tab::Home)), ("06-nhac", Some(Tab::Music)), ("07-hom-nay", Some(Tab::Today)), ("08-hen-gio", Some(Tab::Timer)),
-    ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)), ("13-them-lich", Some(Tab::Today)), ("14-an-loi", Some(Tab::Music)), ("15-viec-tre", None), ("16-viec-tre-khi-nghe-nhac", None), ("17-viec-tre-hom-nay", Some(Tab::Today)), ("18-noi-lich", Some(Tab::Settings)), ("19-da-noi", Some(Tab::Settings)),
+    ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)), ("13-them-lich", Some(Tab::Today)), ("14-an-loi", Some(Tab::Music)), ("15-viec-tre", None), ("16-viec-tre-khi-nghe-nhac", None), ("17-viec-tre-hom-nay", Some(Tab::Today)), ("18-noi-lich", Some(Tab::Settings)), ("19-da-noi", Some(Tab::Settings)), ("20-an-nhac", None),
 ];
 
 impl Demo {
@@ -1202,6 +1260,10 @@ impl App {
             self.set.pet = PetWhen::Open;
         }
         self.hub.lock().link_wait = d.step == 17;
+        self.set.music_in_notch = d.step != 19;
+        if d.step == 19 {
+            self.data.tasks.clear();
+        }
         if d.step == 18 {
             self.set.calendars = vec!["0".into()];
         }
@@ -1210,7 +1272,7 @@ impl App {
             let mut l = self.hub.lock();
             l.google = None;
             if let Some(m) = &mut l.media {
-                m.playing = d.step == 15;
+                m.playing = d.step == 15 || d.step == 19;
             }
         }
         if d.step == 12 || d.step == 13 {
@@ -1231,6 +1293,23 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_ticker_keeps_its_size() {
+        let mut t = Ticker::default();
+        let say = |t: &mut Ticker, s: &str, now| t.show(Some(s), now, |s| s.len() as f32 * 10.0);
+        say(&mut t, "0123456789", 1.0);
+        assert_eq!((t.wide, t.since), (100.0, 1.0));
+        say(&mut t, "0123456789", 2.0);
+        assert_eq!(t.since, 1.0, "the same line stays put");
+        say(&mut t, "01234", 3.0);
+        assert_eq!((t.wide, t.old.as_str()), (100.0, "0123456789"));
+        say(&mut t, "012345678901234567890123456789", 4.0);
+        assert_eq!((t.wide, t.was), (300.0, 100.0));
+        say(&mut t, "0", 5.0);
+        assert_eq!(t.wide, 10.0);
+        t.show(None, 6.0, |_| 0.0);
+        assert!(t.text.is_empty());
+    }
     #[test]
     fn frames_are_evened_out() {
         for fps in [60.0f32, 144.0] {
