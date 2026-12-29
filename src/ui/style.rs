@@ -121,6 +121,47 @@ pub fn paint_notch(p: &egui::Painter, cx: f32, w: f32, h: f32, flare: f32, r: f3
     }
 }
 
+/// The cover's colour rising faintly from the bottom edge.
+pub fn paint_glow(p: &egui::Painter, cx: f32, w: f32, h: f32, r: f32, color: Color32) {
+    let (l, rt) = (cx - w / 2.0, cx + w / 2.0);
+    let r = r.min(h / 2.0);
+    let mut m = Mesh::default();
+    let rows = 56;
+    for i in 0..=rows {
+        let y = h * i as f32 / rows as f32;
+        // Follow the rounded bottom corners.
+        let over = (y - (h - r)).max(0.0);
+        let inset = r - (r * r - over * over).max(0.0).sqrt();
+        let k = (i as f32 / rows as f32).powi(2);
+        let c = color.gamma_multiply(k);
+        m.colored_vertex(Pos2::new(l + inset, y), c);
+        m.colored_vertex(Pos2::new(rt - inset, y), c);
+        if i > 0 {
+            let n = i as u32 * 2;
+            m.add_triangle(n - 2, n - 1, n);
+            m.add_triangle(n - 1, n, n + 1);
+        }
+    }
+    p.add(m);
+}
+
+/// A switch with its label, the whole row clickable.
+pub fn switch(ui: &mut Ui, on: &mut bool, text: &str) -> bool {
+    let (r, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::click());
+    if resp.clicked() {
+        *on ^= true;
+        resp.mark_changed();
+    }
+    let k = ui.ctx().animate_bool_with_time(resp.id, *on, 0.15);
+    let t = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 7.0), vec2(25.0, 14.0));
+    let bg: Color32 = egui::lerp(egui::Rgba::from(if resp.hovered() { Color32::from_rgb(78, 67, 56) } else { RAISED })..=egui::Rgba::from(GOLD), k).into();
+    ui.painter().rect_filled(t, 7, bg);
+    ui.painter().circle_filled(Pos2::new(t.left() + 7.0 + 11.0 * k, t.center().y), 4.8, if *on { BLACK } else { DIM });
+    line(ui, Pos2::new(t.right() + 8.0, r.center().y), Align2::LEFT_CENTER, text, plain(12.5), SHELL, r.right() - t.right() - 8.0);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *on, text));
+    resp.changed()
+}
+
 /// One line of text cut with an ellipsis to fit `width`. Returns the width used.
 pub fn line(ui: &Ui, pos: Pos2, align: Align2, text: &str, font: FontId, color: Color32, width: f32) -> f32 {
     let mut job = egui::text::LayoutJob::simple_singleline(text.replace(['\n', '\r', '\t'], " "), font, color);

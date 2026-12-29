@@ -15,6 +15,18 @@ fn fields(ui: &mut Ui, widths: &[f32], gap: f32, mut f: impl FnMut(usize, &mut U
     }
 }
 
+fn month_start(offset: i32) -> NaiveDate {
+    let first = Local::now().date_naive().with_day(1).unwrap();
+    if offset >= 0 { first + Months::new(offset as u32) } else { first - Months::new(-offset as u32) }
+}
+
+/// Calendar rows the month needs.
+pub(super) fn weeks(offset: i32) -> u32 {
+    let a = month_start(offset);
+    let days = ((a + Months::new(1)) - a).num_days() as u32;
+    (a.weekday().num_days_from_monday() + days).div_ceil(7)
+}
+
 fn note(ui: &mut Ui, t: &str) {
     ui.label(RichText::new(t).font(plain(11.5)).color(DIM));
 }
@@ -48,7 +60,7 @@ fn chip(ui: &Ui, r: Rect, t: Tab, on: bool, hot: bool) {
     ui.painter().rect_filled(r, 8, if hot { RAISED } else { PANEL.gamma_multiply(0.4 + 0.6 * k) });
     let c = egui::lerp(egui::Rgba::from(DIM.gamma_multiply(0.45))..=egui::Rgba::from(GOLD), k).into();
     icon(ui.painter(), r.center() - vec2(0.0, 7.0), 6.5, icon_of(t), c);
-    line(ui, r.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, name_of(t), plain(9.5), if on { SHELL } else { DIM.gamma_multiply(0.6) }, r.width() - 2.0);
+    line(ui, r.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, name_of(t), plain(9.0), if on { SHELL } else { DIM.gamma_multiply(0.6) }, r.width() + 2.0);
 }
 
 impl App {
@@ -95,7 +107,10 @@ impl App {
             self.tet = (today, lunar::next_tet(today));
         }
         let (n, y) = self.tet.1;
-        fields(ui, &[132.0, 154.0, 110.0], 16.0, |i, ui| match i {
+        // With nothing playing the middle column goes, and tasks get the room.
+        let media = self.hub.lock().media.clone();
+        let widths: &[f32] = if media.is_some() { &[116.0, 140.0, 140.0] } else { &[132.0, 280.0] };
+        fields(ui, widths, 16.0, |i, ui| match if media.is_none() && i == 1 { 2 } else { i } {
             0 => {
                 let l = lunar::from_solar(today);
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
@@ -120,7 +135,7 @@ impl App {
                 }
             }
             1 => {
-                let m = self.hub.lock().media.clone();
+                let m = &media;
                 let playing = m.as_ref().is_some_and(|m| m.playing);
                 ui.horizontal_top(|ui| {
                     self.cover(ui, 50.0);
@@ -258,11 +273,11 @@ impl App {
     }
 
     fn today(&mut self, ui: &mut Ui, now: f64) {
-        fields(ui, &[238.0, 214.0], 16.0, |i, ui| if i == 0 { self.tasks(ui, now) } else { self.calendar(ui) });
+        fields(ui, &[200.0, 212.0], 16.0, |i, ui| if i == 0 { self.tasks(ui, now) } else { self.calendar(ui) });
     }
 
     fn tasks(&mut self, ui: &mut Ui, now: f64) {
-        let r = input(ui, &mut self.task_in, "Thêm việc, ví dụ: mai 9h nộp bài", 222.0);
+        let r = input(ui, &mut self.task_in, "Thêm việc: mai 9h nộp bài", 184.0);
         if entered(ui, &r) && !self.task_in.trim().is_empty() {
             let (title, due) = task_text::parse(&self.task_in, Local::now().naive_local());
             self.data.tasks.push(Task { title, due, done: false, reminded: false });
@@ -311,8 +326,7 @@ impl App {
 
     fn calendar(&mut self, ui: &mut Ui) {
         let today = Local::now().date_naive();
-        let first = today.with_day(1).unwrap();
-        let first = if self.month >= 0 { first + Months::new(self.month as u32) } else { first - Months::new(-self.month as u32) };
+        let first = month_start(self.month);
         ui.horizontal(|ui| {
             if ui.add(egui::Label::new(RichText::new(format!("Tháng {}, {}", first.month(), first.year())).font(strong(13.0))).sense(Sense::click())).on_hover_text("Về tháng này").clicked() {
                 self.month = 0;
@@ -323,7 +337,7 @@ impl App {
             });
         });
         let area = ui.available_rect_before_wrap();
-        let cell = vec2(area.width() / 7.0, (area.height() - 16.0) / 6.0);
+        let cell = vec2(area.width() / 7.0, (area.height() - 16.0) / weeks(self.month) as f32);
         for (i, d) in ["T2", "T3", "T4", "T5", "T6", "T7", "CN"].iter().enumerate() {
             line(ui, pos2(area.left() + cell.x * (i as f32 + 0.5), area.top() + 6.0), Align2::CENTER_CENTER, d, plain(11.0), if i == 6 { RED } else { DIM }, cell.x);
         }
@@ -500,7 +514,7 @@ impl App {
     }
 
     fn ask(&mut self, ui: &mut Ui) {
-        let r = input(ui, &mut self.ask_in, "Phép tính, 100 usd sang vnd, tên app, câu hỏi", 392.0);
+        let r = input(ui, &mut self.ask_in, "Phép tính, 100 usd sang vnd, tên app, câu hỏi", 412.0);
         if std::mem::take(&mut self.focus_input) {
             r.request_focus();
         }
@@ -666,9 +680,9 @@ impl App {
                 let ui = &mut c[0];
                 let s = &mut self.set;
                 for (v, t) in [(&mut s.open_on_hover, "Rê chuột vào là mở"), (&mut s.hide_on_fullscreen, "Ẩn khi có app toàn màn hình"), (&mut s.popups, "Hiện âm lượng, sạc, tai nghe"), (&mut s.privacy_dots, "Chấm báo micro và camera"), (&mut s.clipboard, "Lưu lịch sử clipboard"), (&mut s.lyrics, "Tìm lời bài hát trên LRCLIB"), (&mut s.lyrics_in_notch, "Hiện câu đang hát trên notch")] {
-                    dirty |= ui.checkbox(v, t).changed();
+                    dirty |= switch(ui, v, t);
                 }
-                if ui.checkbox(&mut s.autostart, "Chạy cùng Windows").changed() {
+                if switch(ui, &mut s.autostart, "Chạy cùng Windows") {
                     dirty = true;
                     if !platform::set_autostart(s.autostart) {
                         s.autostart ^= true;
@@ -695,7 +709,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label("Thành phố");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let r = input(ui, &mut s.city, "Đà Nẵng", 108.0);
+                        let r = input(ui, &mut s.city, "Đà Nẵng", 96.0);
                         if r.lost_focus() && r.ctx.input(|i| i.key_pressed(Key::Enter) || i.pointer.any_pressed()) {
                             dirty = true;
                             self.weather_at = Some(now);
@@ -707,7 +721,7 @@ impl App {
                     ui.label("Khóa Gemini");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let has = !s.ai_key_sealed.is_empty();
-                        let r = ui.add(TextEdit::singleline(&mut self.key_in).password(true).hint_text(RichText::new(if has { "Đã lưu" } else { "Dán rồi Enter" }).color(DIM)).desired_width(108.0).margin(vec2(8.0, 3.0)));
+                        let r = ui.add(TextEdit::singleline(&mut self.key_in).password(true).hint_text(RichText::new(if has { "Đã lưu" } else { "Dán rồi Enter" }).color(DIM)).desired_width(96.0).margin(vec2(8.0, 3.0)));
                         if r.lost_focus() && !self.key_in.trim().is_empty() {
                             s.ai_key_sealed = store::seal_key(self.key_in.trim());
                             self.key_in.clear();
