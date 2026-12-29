@@ -11,8 +11,6 @@ pub enum Tab {
     Today,
     Timer,
     Shelf,
-    /// Search: sums, currency, programs. Named for what it used to do, as saved settings still say Ask.
-    Ask,
     Settings,
 }
 
@@ -24,7 +22,7 @@ pub enum PetWhen {
 }
 
 /// Every tab a person can show, hide or move. Settings isn't here because it must stay reachable.
-pub const TABS: [Tab; 6] = [Tab::Home, Tab::Music, Tab::Today, Tab::Timer, Tab::Shelf, Tab::Ask];
+pub const TABS: [Tab; 5] = [Tab::Home, Tab::Music, Tab::Today, Tab::Timer, Tab::Shelf];
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -203,7 +201,7 @@ mod tests {
         // 0.1 files have no tab list at all.
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap().tidy().shown().count(), TABS.len());
         // 0.4 files name tabs that are gone; the rest of the file must survive them.
-        let old: Settings = serde_json::from_str(r#"{"tabs":[["Clips",true],["Notes",true],["Shelf",false],["System",true],["Home",true]],"clipboard":true,"city":"Huế"}"#).unwrap();
+        let old: Settings = serde_json::from_str(r#"{"tabs":[["Clips",true],["Ask",true],["Notes",true],["Shelf",false],["System",true],["Home",true]],"clipboard":true,"city":"Huế"}"#).unwrap();
         assert_eq!((old.tabs, old.city.as_str()), (vec![(Tab::Shelf, false), (Tab::Home, true)], "Huế"));
     }
     #[test]

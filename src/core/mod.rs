@@ -1,5 +1,4 @@
 //! Pure logic, no OS or UI: everything here is unit-tested.
-pub mod calc;
 pub mod ics;
 pub mod lrc;
 pub mod lunar;

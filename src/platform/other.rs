@@ -11,7 +11,6 @@ impl Window {
 }
 pub fn single_instance() -> bool { true }
 pub fn start(_: &Hub, _: mpsc::Receiver<MediaCmd>) {}
-pub fn apps() -> Vec<(String, PathBuf)> { vec![] }
 pub fn set_volume(_: f32) {}
 pub fn toggle_mute() {}
 pub fn set_autostart(_: bool) -> bool { true }

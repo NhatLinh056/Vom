@@ -1,5 +1,5 @@
 use super::{icon_of, name_of, style::*, App};
-use crate::{core::{calc, lrc, lunar, task_text, timer::{Mode, Timer}}, live::{MediaCmd, Toast}, net, platform, store::{self, PetWhen, Tab, Task}};
+use crate::{core::{lrc, lunar, task_text, timer::{Mode, Timer}}, live::{MediaCmd, Toast}, net, platform, store::{self, PetWhen, Tab, Task}};
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, Key, Layout, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2};
 use std::path::PathBuf;
@@ -71,7 +71,6 @@ impl App {
             Tab::Today => self.today(ui, now),
             Tab::Timer => self.timer_tab(ui, now),
             Tab::Shelf => self.shelf(ui, now, frame),
-            Tab::Ask => self.ask(ui),
             Tab::Settings => self.settings(ui, now),
         }
     }
@@ -529,73 +528,6 @@ impl App {
         }
     }
 
-    fn ask(&mut self, ui: &mut Ui) {
-        let r = input(ui, &mut self.ask_in, "Tính, đổi tiền hoặc mở app", 412.0);
-        if std::mem::take(&mut self.focus_input) {
-            r.request_focus();
-        }
-        if r.changed() {
-            self.hub.lock().answer = None;
-        }
-        let q = self.ask_in.trim().to_string();
-        let math = calc::eval(&q);
-        let money = calc::currency(&q);
-        let low = q.to_lowercase();
-        let apps: Vec<(String, PathBuf)> = if low.len() < 2 || math.is_some() { vec![] } else {
-            self.hub.find_apps();
-            let l = self.hub.lock();
-            let mut v: Vec<_> = l.apps.iter().flatten().filter(|a| a.0.to_lowercase().contains(&low)).cloned().collect();
-            v.sort_by_key(|a| (!a.0.to_lowercase().starts_with(&low), a.0.len()));
-            v.truncate(4);
-            v
-        };
-        let enter = entered(ui, &r);
-        ui.add_space(4.0);
-        if let Some(v) = math {
-            let t = calc::pretty(v);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("= {t}")).font(strong(20.0)).color(GOLD));
-                if ui.button("Chép").clicked() || enter {
-                    ui.ctx().copy_text(t);
-                }
-            });
-            return;
-        }
-        if !apps.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                for (i, a) in apps.iter().enumerate() {
-                    if ui.button(RichText::new(&a.0).color(if i == 0 { GOLD } else { SHELL })).clicked() || (i == 0 && enter && money.is_none()) {
-                        let _ = open::that_detached(&a.1);
-                        self.ask_in.clear();
-                        (self.open, self.pinned) = (false, false);
-                    }
-                }
-            });
-        }
-        if let Some((a, from, to)) = money {
-            let (asking, answer) = { let l = self.hub.lock(); (l.asking, l.answer.clone()) };
-            if ui.add_enabled(!asking, egui::Button::new("Đổi tiền")).clicked() || enter {
-                self.hub.answer(move || net::convert(a, &from, &to).map(|v| format!("{} {from} = {} {to}", calc::pretty(a), calc::pretty(v))));
-            }
-            ui.add_space(2.0);
-            match answer {
-                _ if asking => note(ui, "Đang lấy tỷ giá…"),
-                Some(Ok(t)) => {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&t).font(strong(14.0)).color(GOLD));
-                        if ui.button("Chép").clicked() {
-                            ui.ctx().copy_text(t);
-                        }
-                    });
-                }
-                Some(Err(e)) => { ui.label(RichText::new(e).color(RED)); }
-                None => {}
-            }
-        } else if apps.is_empty() {
-            note(ui, if low.is_empty() { "Thử: 15% * 200, 100 usd sang vnd, hay tên một app." } else { "Không thấy app nào tên như vậy." });
-        }
-    }
-
     fn calendar_setting(&mut self, ui: &mut Ui, now: f64) -> bool {
         let mut dirty = false;
         let n = self.set.calendars.len();
@@ -741,7 +673,7 @@ impl App {
                 });
             });
             ui.add_space(6.0);
-            note(ui, "Alt+` mở ô Tìm. Dữ liệu chỉ nằm trên máy này.");
+            note(ui, "Alt+` để mở và giữ notch, bấm lần nữa để đóng. Dữ liệu chỉ nằm trên máy này.");
             ui.horizontal(|ui| {
                 if ui.button("Mở thư mục dữ liệu").clicked() {
                     let _ = std::fs::create_dir_all(store::dir());

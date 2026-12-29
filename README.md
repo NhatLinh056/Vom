@@ -1,6 +1,6 @@
 # Vòm
 
-App "notch" ở mép trên màn hình cho Windows 10/11, viết bằng Rust. Rê chuột lên để mở, rời chuột để đóng, Alt+` để mở ô Tìm (tính nhanh, đổi tiền, mở app).
+App "notch" ở mép trên màn hình cho Windows 10/11, viết bằng Rust. Rê chuột lên để mở, rời chuột để đóng, Alt+` để mở và giữ, bấm lần nữa để đóng.
 
 Trong Cài đặt: bấm một tab để ẩn hoặc hiện, kéo để đổi thứ tự.
 
@@ -24,7 +24,7 @@ Từ Linux: `apt install mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, 
 
 ## Cấu trúc
 
-- `src/core/`: logic thuần, có test (âm lịch, lịch iCal, tính toán, lời nhạc, hẹn giờ, đọc giờ trong việc cần làm)
+- `src/core/`: logic thuần, có test (âm lịch, lịch iCal, lời nhạc, hẹn giờ, đọc giờ trong việc cần làm)
 - `src/platform/windows.rs`: mọi thứ gọi vào Windows
 - `src/net.rs`: mọi kết nối ra ngoài
 - `src/live.rs`: trạng thái chung và các luồng nền
@@ -34,4 +34,4 @@ Từ Linux: `apt install mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, 
 
 Dữ liệu nằm ở `%APPDATA%\Vom`. Link lịch được Windows mã hóa theo tài khoản.
 
-App chỉ gọi ra ngoài tới: LRCLIB (tên bài và nghệ sĩ, tắt được), Open-Meteo (thành phố đã nhập), open.er-api.com (khi đổi tiền) và link lịch đã dán.
+App chỉ gọi ra ngoài tới: LRCLIB (tên bài và nghệ sĩ, tắt được), Open-Meteo (thành phố đã nhập) và link lịch đã dán.

@@ -217,7 +217,6 @@ pub enum Icon {
     Check,
     Clock,
     Tray,
-    Search,
 }
 
 pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
@@ -271,10 +270,6 @@ pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
             path(&[(-0.85, 0.1), (-0.85, 0.7), (0.85, 0.7), (0.85, 0.1)], false);
             path(&[(0.0, -0.8), (0.0, 0.25)], false);
             path(&[(-0.35, -0.08), (0.0, 0.27), (0.35, -0.08)], false);
-        }
-        Icon::Search => {
-            p.circle_stroke(c - vec2(0.15, 0.15) * s, 0.55 * s, st);
-            path(&[(0.26, 0.26), (0.78, 0.78)], false);
         }
         Icon::Speaker | Icon::Mute => {
             p.rect_filled(Rect::from_center_size(c - vec2(0.5 * s, 0.0), vec2(0.35, 0.5) * s), CornerRadius::ZERO, col);

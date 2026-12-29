@@ -1,6 +1,6 @@
 //! What the machine is doing right now. Background threads write it, the notch draws it.
 use crate::{core::{ics::{self, Event}, lrc::Line}, net::Weather, platform};
-use std::{collections::VecDeque, path::PathBuf, sync::{mpsc, Arc, Mutex, MutexGuard}, time::{Duration, Instant}};
+use std::{collections::VecDeque, sync::{mpsc, Arc, Mutex, MutexGuard}, time::{Duration, Instant}};
 
 #[derive(Clone, Default, PartialEq)]
 pub struct Media {
@@ -56,10 +56,6 @@ pub struct Live {
     pub events_err: String,
     pub events_loading: bool,
     pub toasts: VecDeque<Toast>,
-    /// Start menu programs, read the first time someone searches for one.
-    pub apps: Option<Vec<(String, PathBuf)>>,
-    pub answer: Option<Result<String, String>>,
-    pub asking: bool,
     pub hotkey: bool,
     pub quit: bool,
     pub open_settings: bool,
@@ -108,16 +104,6 @@ impl Hub {
 
     pub fn start(&self, rx: mpsc::Receiver<MediaCmd>) {
         platform::start(self, rx);
-    }
-
-    pub fn find_apps(&self) {
-        if self.lock().apps.is_none() {
-            self.lock().apps = Some(vec![]);
-            self.go(|h| {
-                let apps = platform::apps();
-                h.set(|l| l.apps = Some(apps));
-            });
-        }
     }
 
     pub fn song_changed(&self) {
@@ -193,13 +179,6 @@ impl Hub {
         });
     }
 
-    pub fn answer(&self, f: impl FnOnce() -> Result<String, String> + Send + 'static) {
-        self.set(|l| (l.asking, l.answer) = (true, None));
-        self.go(move |h| {
-            let r = f();
-            h.set(|l| (l.asking, l.answer) = (false, Some(r)));
-        });
-    }
 }
 
 /// Turns downloaded cover art into something the UI can show.

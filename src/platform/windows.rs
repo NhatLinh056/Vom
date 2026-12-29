@@ -477,32 +477,6 @@ pub fn copy_files(files: &[PathBuf]) -> bool {
 
 // ---------- small things ----------
 
-pub fn apps() -> Vec<(String, PathBuf)> {
-    fn walk(d: &Path, out: &mut Vec<(String, PathBuf)>, depth: u8) {
-        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-            let p = e.path();
-            if p.is_dir() && depth < 5 {
-                walk(&p, out, depth + 1);
-            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
-                let n = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                let low = n.to_lowercase();
-                if !low.contains("uninstall") && !low.contains("gỡ cài đặt") {
-                    out.push((n, p));
-                }
-            }
-        }
-    }
-    let mut v = vec![];
-    for var in ["ProgramData", "APPDATA"] {
-        if let Some(d) = std::env::var_os(var) {
-            walk(&PathBuf::from(d).join("Microsoft\\Windows\\Start Menu\\Programs"), &mut v, 0);
-        }
-    }
-    v.sort_by_key(|a| a.0.to_lowercase());
-    v.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
-    v
-}
-
 pub fn set_autostart(on: bool) -> bool {
     use winreg::{enums::HKEY_CURRENT_USER, RegKey};
     let Ok((k, _)) = RegKey::predef(HKEY_CURRENT_USER).create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run") else { return false };

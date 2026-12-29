@@ -125,11 +125,6 @@ pub fn calendar_link(s: &str) -> R<String> {
     Ok(s)
 }
 
-pub fn convert(amount: f64, from: &str, to: &str) -> R<f64> {
-    let v = get(&format!("https://open.er-api.com/v6/latest/{from}"), &[])?;
-    v["rates"][to].as_f64().map(|r| r * amount).ok_or_else(|| format!("Không có tỷ giá {from} sang {to}."))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -21,7 +21,6 @@ pub fn name_of(t: Tab) -> &'static str {
         Tab::Today => "Hôm nay",
         Tab::Timer => "Hẹn giờ",
         Tab::Shelf => "Kệ file",
-        Tab::Ask => "Tìm",
         Tab::Settings => "Cài đặt",
     }
 }
@@ -33,7 +32,6 @@ pub fn icon_of(t: Tab) -> Icon {
         Tab::Today => Icon::Check,
         Tab::Timer => Icon::Clock,
         Tab::Shelf => Icon::Tray,
-        Tab::Ask => Icon::Search,
         Tab::Settings => Icon::Gear,
     }
 }
@@ -70,9 +68,7 @@ pub struct App {
     weather_at: Option<f64>,
     water_at: f64,
     task_in: String,
-    ask_in: String,
     month: i32,
-    focus_input: bool,
     seek: Option<f32>,
     pet: Pet,
     pet_held: bool,
@@ -125,9 +121,7 @@ impl App {
             weather_at: None,
             water_at: 0.0,
             task_in: String::new(),
-            ask_in: String::new(),
             month: 0,
-            focus_input: false,
             seek: None,
             pet: Pet::default(),
             pet_held: false,
@@ -165,7 +159,6 @@ impl App {
         let at = |t: Tab| self.set.shown().position(|x| x == t).unwrap_or(99);
         self.turn = (now, if at(t) > at(self.tab) { 1.0 } else { -1.0 });
         self.tab = t;
-        self.focus_input = t == Tab::Ask;
     }
 
     /// Each tab is only as tall as what it holds.
@@ -180,7 +173,6 @@ impl App {
             Tab::Timer => vec2(W, 160.0),
             Tab::Shelf if self.data.shelf.is_empty() => vec2(W, 128.0),
             Tab::Shelf => vec2(W, 72.0 + 36.0 * self.data.shelf.len().clamp(1, 4) as f32),
-            Tab::Ask => vec2(W, if self.ask_in.trim().is_empty() || crate::core::calc::eval(&self.ask_in).is_some() { 102.0 } else { 130.0 }),
             Tab::Settings => vec2(W, 268.0),
         }
     }
@@ -580,8 +572,6 @@ impl eframe::App for App {
                 (self.open, self.pinned) = (false, false);
             } else {
                 (self.open, self.pinned) = (true, true);
-                self.go(Tab::Ask, now);
-                self.focus_input = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
         }
@@ -783,7 +773,7 @@ impl App {
         if let Some(t) = self.greet_at {
             wait = wait.min((t - now).max(0.1));
         }
-        if l.asking || l.lyrics_loading && self.open {
+        if l.lyrics_loading && self.open {
             wait = wait.min(0.1);
         }
         ctx.request_repaint_after(Duration::from_secs_f64(wait));
@@ -799,10 +789,10 @@ struct Demo {
     asked: bool,
 }
 
-const SHOTS: [(&str, Option<Tab>); 12] = [
+const SHOTS: [(&str, Option<Tab>); 11] = [
     ("01-ranh", None), ("02-loi-nhac", None), ("03-am-luong", None), ("04-hen-gio", None),
     ("05-nha", Some(Tab::Home)), ("06-nhac", Some(Tab::Music)), ("07-hom-nay", Some(Tab::Today)), ("08-hen-gio", Some(Tab::Timer)),
-    ("09-ke-file", Some(Tab::Shelf)), ("10-tim", Some(Tab::Ask)), ("11-cai-dat", Some(Tab::Settings)), ("12-chao", None),
+    ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None),
 ];
 
 impl Demo {
@@ -815,7 +805,6 @@ impl Demo {
         app.data.water.insert(day, 5);
         app.data.focus.insert(day, 75);
         app.data.shelf = ["bao-cao-tuan.docx", "anh-san-pham.png", "hop-dong-ban-cuoi.pdf"].iter().map(|f| PathBuf::from("/tmp/demo").join(f)).collect();
-        app.ask_in = "1250000 * 3 + 8%".into();
         let mut l = app.hub.lock();
         let px = (0..128 * 128).flat_map(|i| {
             let (x, y) = ((i % 128) as f32, (i / 128) as f32);
@@ -879,7 +868,7 @@ impl App {
                 m.playing = d.step != 0;
             }
             self.hub.lock().mic = vec![];
-            if d.step == 11 {
+            if d.step == 10 {
                 self.hub.lock().media = None;
                 self.greet(now - 2.4);
             }
