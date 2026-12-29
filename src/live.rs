@@ -30,6 +30,9 @@ pub enum AudioCmd {
 }
 
 pub enum MediaCmd {
+    /// Windows says something about the player changed.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Look,
     Toggle,
     Next,
     Prev,
@@ -425,9 +428,33 @@ fn digest(x: &impl std::hash::Hash) -> u64 {
     h.finish()
 }
 
+/// The middle of a picture, as a square. Video sites hand out wide frames: a song's own cover sits in the
+/// middle of one with plain or blurred bars beside it, and some add black above and below on top of that.
+fn square(img: image::DynamicImage) -> image::DynamicImage {
+    use image::GenericImageView;
+    let (w, h) = img.dimensions();
+    if w.abs_diff(h) * 50 <= w {
+        return img;
+    }
+    let mut bar = 0;
+    if w > h {
+        let dark = |y: u32| (0..16).all(|i| img.get_pixel((w - 1) * i / 15, y).0[..3].iter().all(|c| *c < 24));
+        while bar < h / 5 && dark(bar) && dark(h - 1 - bar) {
+            bar += 1;
+        }
+        // Only the bars that make a wide picture fit a 4:3 frame; a dark cover is left whole.
+        let wide = w as f32 / (h - 2 * bar) as f32;
+        if !(1.6..1.95).contains(&wide) || bar * 20 < h {
+            bar = 0;
+        }
+    }
+    let side = w.min(h - 2 * bar);
+    img.crop_imm((w - side) / 2, bar + (h - 2 * bar - side) / 2, side, side)
+}
+
 /// Turns downloaded cover art into something the UI can show.
 pub fn decode_art(bytes: &[u8]) -> Option<Arc<egui::ColorImage>> {
-    let img = image::load_from_memory(bytes).ok()?.thumbnail(256, 256).to_rgba8();
+    let img = square(image::load_from_memory(bytes).ok()?).thumbnail(256, 256).to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     Some(Arc::new(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw())))
 }
@@ -435,6 +462,24 @@ pub fn decode_art(bytes: &[u8]) -> Option<Arc<egui::ColorImage>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn covers_from_video_sites() {
+        use image::{DynamicImage, Rgb, RgbImage};
+        let (red, brown, black) = (Rgb([200, 30, 30]), Rgb([90, 62, 14]), Rgb([0, 0, 0]));
+        let all = |i: DynamicImage, c: Rgb<u8>| i.to_rgb8().pixels().all(|p| *p == c);
+        // 16:9 with plain bars beside the cover.
+        let wide = RgbImage::from_fn(1280, 720, |x, _| if (280..1000).contains(&x) { red } else { brown });
+        let s = square(wide.into());
+        assert!((s.width(), s.height()) == (720, 720) && all(s, red));
+        // The same inside a 4:3 frame.
+        let boxed = RgbImage::from_fn(480, 360, |x, y| if !(45..315).contains(&y) { black } else if (105..375).contains(&x) { red } else { brown });
+        let s = square(boxed.into());
+        assert!((s.width(), s.height()) == (270, 270) && all(s, red));
+        // Square covers and dark pictures keep everything they had room for.
+        assert_eq!(square(RgbImage::from_pixel(300, 300, black).into()).height(), 300);
+        assert_eq!(square(RgbImage::from_pixel(1280, 720, black).into()).height(), 720);
+        assert_eq!(square(RgbImage::from_pixel(300, 400, red).into()).height(), 300);
+    }
     #[test]
     fn small_wobbles_are_eased() {
         let mut l = Live { media: Some(Media { playing: true, ..Default::default() }), pos: 50.0, pos_at: Some(Instant::now()), ..Default::default() };

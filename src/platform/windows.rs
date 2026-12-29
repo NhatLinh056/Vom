@@ -4,6 +4,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{path::{Path, PathBuf}, sync::mpsc, thread::sleep, time::{Duration, Instant}};
 use windows::{
     core::{implement, w, GUID, PCWSTR, PWSTR},
+    Foundation::TypedEventHandler,
     Media::{Control::{GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager, GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status}},
     Storage::Streams::DataReader,
     Win32::{
@@ -355,18 +356,71 @@ impl Ear {
     }
 }
 
+/// A look has been asked for and not yet taken: news in between needs no second one.
+static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn ask(tx: &mpsc::Sender<MediaCmd>) -> Res<()> {
+    if !ASKED.swap(true, Ordering::Relaxed) {
+        let _ = tx.send(MediaCmd::Look);
+    }
+    Ok(())
+}
+
+/// Has Windows say when the player, its song or its state changes, instead of asking over and over.
+struct Watch {
+    session: Session,
+    on: [i64; 3],
+}
+
+impl Watch {
+    fn new(session: &Session, tx: &mpsc::Sender<MediaCmd>) -> Res<Self> {
+        let (a, b, c) = (tx.clone(), tx.clone(), tx.clone());
+        Ok(Self {
+            on: [
+                session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| ask(&a)))?,
+                session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| ask(&b)))?,
+                session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| ask(&c)))?,
+            ],
+            session: session.clone(),
+        })
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.session.RemoveMediaPropertiesChanged(self.on[0]);
+        let _ = self.session.RemovePlaybackInfoChanged(self.on[1]);
+        let _ = self.session.RemoveTimelinePropertiesChanged(self.on[2]);
+    }
+}
+
 fn media_loop(h: &Hub, rx: &mpsc::Receiver<MediaCmd>) -> Res<()> {
     let mgr = Manager::RequestAsync()?.get()?;
     let (mut clock, start) = (Clock::default(), Instant::now());
     let (mut misses, mut ear) = (0, Ear::default());
+    let tx = h.media_tx.clone();
+    let swapped = mgr.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| ask(&tx))).is_ok();
+    let mut watch: Option<(String, Watch)> = None;
     loop {
         let session = mgr.GetCurrentSession().ok();
-        // Counting for the player is only as good as noticing the song change, so look more often then.
-        let every = if h.lock().counted { 200 } else { 600 };
+        let id = session.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|s| s.to_string());
+        if watch.as_ref().map(|w| &w.0) != id.as_ref() {
+            watch = session.as_ref().zip(id).and_then(|(s, id)| Some((id, Watch::new(s, &h.media_tx).ok()?)));
+        }
+        // Looking is a call into another program, so it is done rarely once Windows reports changes by
+        // itself. A song about to start is listened for closely.
+        let told = swapped && (watch.is_some() || session.is_none());
+        let every = if h.lock().counted && clock.listening() { 200 } else if told { 2000 } else { 600 };
         match rx.recv_timeout(Duration::from_millis(every)) {
+            // Changes come in bursts; one look covers them all.
+            Ok(MediaCmd::Look) => {
+                sleep(Duration::from_millis(40));
+                ASKED.store(false, Ordering::Relaxed);
+            }
             Ok(cmd) => {
                 if let Some(s) = &session {
                     let _ = match cmd {
+                        MediaCmd::Look => Ok(false),
                         MediaCmd::Toggle => s.TryTogglePlayPauseAsync().and_then(|o| o.get()),
                         MediaCmd::Next => s.TrySkipNextAsync().and_then(|o| o.get()),
                         MediaCmd::Prev => s.TrySkipPreviousAsync().and_then(|o| o.get()),
@@ -446,7 +500,7 @@ fn read_session(s: &Session) -> Res<(Media, Report)> {
     let age = since_1601 - t.LastUpdatedTime()?.UniversalTime as f64 / 1e7;
     let report = Report { pos: sec(t.Position()?), dur, age: (-2.0..36_000.0).contains(&age).then_some(age.max(0.0)) };
     let app = crate::live::app_name(&s.SourceAppUserModelId()?.to_string());
-    Ok((Media { title: p.Title()?.to_string(), artist: p.Artist()?.to_string(), app, playing, dur, can_seek: dur > 0.0 && info.Controls().and_then(|c| c.IsPlaybackPositionEnabled()).unwrap_or(false) }, report))
+    Ok((Media { title: p.Title()?.to_string(), artist: p.Artist()?.to_string().trim_end_matches(" - Topic").to_string(), app, playing, dur, can_seek: dur > 0.0 && info.Controls().and_then(|c| c.IsPlaybackPositionEnabled()).unwrap_or(false) }, report))
 }
 
 fn thumbnail(s: &Session) -> Res<Vec<u8>> {

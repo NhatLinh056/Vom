@@ -77,6 +77,8 @@ pub struct App {
     save_at: Option<f64>,
     /// Lines the person has scrolled the lyrics by, and when.
     peek: (f32, f64),
+    /// Middle and half height of every lyric line, and what they were worked out for.
+    verses: ((u64, usize, usize, bool, u32), Vec<(f32, f32)>),
     pet: Pet,
     pet_held: bool,
     pet_seen: f64,
@@ -110,6 +112,7 @@ pub struct App {
     hz: f64,
     /// Something is moving that deserves every refresh.
     quick: bool,
+    plugged: bool,
     flowing: bool,
     /// What the closed notch is showing and since when, so new content fades in.
     face: (u8, f64),
@@ -165,6 +168,7 @@ impl App {
             loud: None,
             save_at: None,
             peek: (0.0, -9.0),
+            verses: Default::default(),
             pet: Pet::default(),
             pet_held: false,
             pet_seen: 0.0,
@@ -188,6 +192,7 @@ impl App {
             frame_at: (Instant::now(), 0.0),
             hz: 60.0,
             quick: false,
+            plugged: true,
             flowing: false,
             face: (0, -9.0),
             gone: None,
@@ -506,7 +511,7 @@ impl App {
         let l = self.hub.lock();
         match &l.art {
             Some(img) if self.art.as_ref().is_none_or(|a| a.0 != l.song) => {
-                let tex = ctx.load_texture("cover", (**img).clone(), egui::TextureOptions::LINEAR);
+                let tex = ctx.load_texture("cover", (**img).clone(), egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR });
                 self.art = Some((l.song, tex, accent(img)));
             }
             None => self.art = None,
@@ -878,7 +883,8 @@ impl eframe::App for App {
         }
         if self.frame_at.0.elapsed() < Duration::from_millis(60) && self.demo.is_none() {
             let start = Instant::now();
-            let every = if self.quick { 1 } else { (self.hz / 80.0).round().max(1.0) as u32 };
+            let rate = if self.plugged { 80.0 } else { 45.0 };
+            let every = if self.quick { 1 } else { (self.hz / rate).round().max(1.0) as u32 };
             let shown = self.win.next_frame(every, self.frame_at.0, self.flowing);
             t += start.elapsed().as_secs_f64();
             if let Some((ago, period)) = shown {
@@ -929,6 +935,7 @@ impl eframe::App for App {
         let cx = WINDOW.x / 2.0;
         let real = self.win.cursor(ctx.pixels_per_point());
         let touched = self.win.touched();
+        self.plugged = self.hub.lock().power.is_none_or(|p| p.plugged);
         let (hovering, dropped, dragging, pressed, dt) = ctx.input(|i| {
             let mouse = i.pointer.hover_pos().or(real.filter(|_| touched)).map(|p| real.unwrap_or(p));
             let body = Rect::from_min_size(Pos2::new(cx - self.size.x / 2.0, 0.0), self.size).expand(1.0);
@@ -1147,7 +1154,8 @@ impl eframe::App for App {
                 c.set_clip_rect(clip);
                 egui::Image::new(&a.1).corner_radius((r.width() * 0.09).max(4.0) as u8).paint_at(&c, r);
             }
-            self.quick = self.open || moving || now - self.ticker.since < 0.4 || now - self.line_at < 0.5 || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.toast.is_some() && !self.guiding || self.gone.is_some() || self.pet_held || self.pet.greeting(now)
+            // Pinned open with the mouse elsewhere, only the pet stirs.
+            self.quick = self.open && (!self.pinned || touched) || moving || now - self.ticker.since < 0.4 || now - self.line_at < 0.5 || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.toast.is_some() && !self.guiding || self.gone.is_some() || self.pet_held || self.pet.greeting(now)
                 || ctx.input(|i| i.pointer.any_down() || i.pointer.is_moving() || i.smooth_scroll_delta != Vec2::ZERO);
             self.flowing = moving || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.gone.is_some();
             if self.flowing {
@@ -1241,7 +1249,7 @@ impl Demo {
             if ring { [240, 196, 92, 255] } else { [(150.0 - y * 0.7) as u8, (44.0 + y * 0.2) as u8, (46.0 + x * 0.3) as u8, 255] }
         }).collect::<Vec<u8>>();
         l.art = Some(std::sync::Arc::new(egui::ColorImage::from_rgba_unmultiplied([128, 128], &px)));
-        l.media = Some(Media { title: "Tên bài hát mẫu".into(), artist: "Nghệ sĩ mẫu".into(), app: "Demo".into(), playing: true, dur: 214.0, can_seek: true });
+        l.media = Some(Media { title: "Tên bài hát mẫu hơi dài thôi".into(), artist: "Nghệ sĩ mẫu".into(), app: "Demo".into(), playing: true, dur: 214.0, can_seek: true });
         (l.pos, l.pos_at) = (62.0, Some(std::time::Instant::now()));
         l.lyrics = (0..30).map(|i| lrc::Line { at: i as f64 * 12.0, text: if i % 3 == 0 { format!("Dòng lời mẫu số {} viết dài hẳn ra để xem câu dài có hiện đủ chữ hay không", i + 1) } else { format!("Dòng lời mẫu số {}", i + 1) } }).collect();
         (l.volume, l.output) = (0.62, "Loa máy tính".into());

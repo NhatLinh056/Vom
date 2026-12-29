@@ -41,6 +41,10 @@ impl Clock {
         (self.pos, counted)
     }
 
+    /// The song's sound may still be on the way, so it is worth listening often.
+    pub fn listening(&self) -> bool {
+        self.fresh.is_some()
+    }
     /// A new title shows up while the song is still loading, and counting from then puts the lyrics ahead
     /// of the voice. Holds the count at zero until something sounds. `peak` is the loudness right now.
     pub fn waits(&mut self, new_song: bool, playing: bool, peak: Option<f32>, now: f64) -> bool {

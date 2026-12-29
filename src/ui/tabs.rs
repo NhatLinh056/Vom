@@ -107,7 +107,7 @@ impl App {
         let (n, y) = self.tet.1;
         // With nothing playing the middle column goes, and tasks get the room.
         let media = self.hub.lock().media.clone();
-        let widths: &[f32] = if media.is_some() { &[116.0, 140.0, 140.0] } else { &[132.0, 280.0] };
+        let widths: &[f32] = if media.is_some() { &[114.0, 152.0, 130.0] } else { &[132.0, 280.0] };
         fields(ui, widths, 16.0, |i, ui| match if media.is_none() && i == 1 { 2 } else { i } {
             0 => {
                 let l = lunar::from_solar(today);
@@ -138,9 +138,8 @@ impl App {
                 ui.horizontal_top(|ui| {
                     self.cover(ui, 50.0);
                     ui.vertical(|ui| {
-                        ui.add_space(6.0);
-                        row(ui, m.as_ref().map_or("Chưa có nhạc", |m| &m.title), strong(12.5), SHELL);
-                        row(ui, m.as_ref().map_or("Bật ở app nào cũng được", |m| &m.artist), plain(11.5), DIM);
+                        let (t, a) = m.as_ref().map_or(("Chưa có nhạc", "Bật ở app nào cũng được"), |m| (&m.title, &m.artist));
+                        song_name(ui, t, a, 12.5, 50.0);
                     });
                 });
                 if m.is_some() {
@@ -217,9 +216,8 @@ impl App {
                 let at = ui.max_rect().right_top() + vec2(-11.0, 14.0);
                 ui.vertical(|ui| {
                     ui.set_max_width(ui.available_width() - if m.is_some() { 24.0 } else { 0.0 });
-                    ui.add_space(4.0);
-                    row(ui, m.as_ref().map_or("Chưa có nhạc", |m| &m.title), strong(13.5), SHELL);
-                    row(ui, m.as_ref().map_or("Bật ở app nào cũng được", |m| &m.artist), plain(12.0), DIM);
+                    let (t, a) = m.as_ref().map_or(("Chưa có nhạc", "Bật ở app nào cũng được"), |m| (&m.title, &m.artist));
+                    song_name(ui, t, a, 13.5, 56.0);
                 });
                 if m.is_none() {
                     return;
@@ -308,16 +306,22 @@ impl App {
         let area = ui.available_rect_before_wrap();
         let step = 28.0;
         // Every line whole, on as many rows as it needs, one under the other.
-        let rows: Vec<_> = l.lyrics.iter().map(|x| {
+        let lay = |x: &crate::core::lrc::Line| {
             let text = if x.text.is_empty() { "· · ·".into() } else { x.text.clone() };
             ui.fonts(|f| f.layout(text, strong(15.0), Color32::PLACEHOLDER, area.width()))
-        }).collect();
-        let mut end = 0.0;
-        let mids: Vec<f32> = rows.iter().map(|g| {
-            let h = g.size().y;
-            end += h + 8.0;
-            end - 8.0 - h / 2.0
-        }).collect();
+        };
+        // Only a few lines are in sight, so where each one goes is worked out once per song.
+        let key = (l.song, l.version, l.lyrics.len(), self.cjk, ui.ctx().pixels_per_point().to_bits());
+        if self.verses.0 != key {
+            let mut end = 0.0;
+            let spots = l.lyrics.iter().map(|x| {
+                let half = lay(x).size().y / 2.0;
+                end += half * 2.0 + 8.0;
+                (end - 8.0 - half, half)
+            }).collect();
+            self.verses = (key, spots);
+        }
+        let spots = &self.verses.1;
         // Glides to the line being sung, wherever it was; from far away it starts a few lines off.
         let to = cur.map_or(0.0, |i| i as f32);
         let id = egui::Id::new("lyric line");
@@ -345,10 +349,10 @@ impl App {
             self.peek.0 = 0.0;
         }
         let k = k + ui.ctx().animate_value_with_time(ui.id().with("peek"), self.peek.0, 0.12);
-        let at = |i: f32| mids[(i.max(0.0) as usize).min(mids.len() - 1)];
+        let at = |i: f32| spots[(i.max(0.0) as usize).min(spots.len() - 1)].0;
         let mid = egui::lerp(at(k.floor())..=at(k.ceil()), k.max(0.0).fract());
-        let row_y = |i: usize| area.top() + area.height() * 0.42 + mids[i] - mid;
-        let over = resp.hover_pos().and_then(|m| (0..rows.len()).find(|i| (row_y(*i) - m.y).abs() <= rows[*i].size().y / 2.0 + 4.0));
+        let row_y = |i: usize| area.top() + area.height() * 0.42 + spots[i].0 - mid;
+        let over = resp.hover_pos().and_then(|m| (0..spots.len()).find(|i| (row_y(*i) - m.y).abs() <= spots[*i].1 + 4.0));
         let seeks = l.media.as_ref().is_some_and(|m| m.can_seek);
         if let (Some(i), true) = (over, resp.clicked() || resp.secondary_clicked()) {
             if let Some(t) = l.press_line(i, resp.secondary_clicked()) {
@@ -356,8 +360,8 @@ impl App {
             }
             self.peek = (0.0, -9.0);
         }
-        for (i, g) in rows.iter().enumerate() {
-            let (y, half) = (row_y(i), g.size().y / 2.0);
+        for (i, x) in l.lyrics.iter().enumerate() {
+            let (y, half) = (row_y(i), spots[i].1);
             if y + half < area.top() || y - half > area.bottom() {
                 continue;
             }
@@ -367,7 +371,7 @@ impl App {
             let rest = if Some(i) == over { SHELL } else { DIM };
             let c: Color32 = egui::lerp(egui::Rgba::from(rest)..=egui::Rgba::from(accent), lit).into();
             let c = c.gamma_multiply(fade);
-            let mut text: egui::Shape = egui::epaint::TextShape::new(pos2(0.0, -half), g.clone(), c).with_override_text_color(c).into();
+            let mut text: egui::Shape = egui::epaint::TextShape::new(pos2(0.0, -half), lay(x), c).with_override_text_color(c).into();
             text.transform(egui::emath::TSTransform::new(vec2(area.left(), y), 0.92 + 0.08 * lit));
             p.add(text);
         }

@@ -208,6 +208,28 @@ pub fn drift(ui: &Ui, pos: Pos2, text: &str, color: Color32, room: f32) {
     ui.painter().galley(pos - vec2(0.0, g.size().y / 2.0), g, color);
 }
 
+/// A song's name and artist beside its cover, level with the cover's middle. A long name takes two rows,
+/// and pointing at one that is longer still shows it whole.
+pub fn song_name(ui: &mut Ui, title: &str, artist: &str, size: f32, height: f32) {
+    let w = ui.available_width();
+    let lay = |text: &str, font: FontId, color: Color32, rows: usize| {
+        let mut job = egui::text::LayoutJob::simple(text.replace(['\n', '\r', '\t'], " "), font, color, w);
+        (job.wrap.max_rows, job.wrap.break_anywhere) = (rows, rows == 1);
+        ui.fonts(|f| f.layout_job(job))
+    };
+    let (a, b) = (lay(title, strong(size), SHELL, 2), lay(artist, plain(size - 1.5), DIM, 1));
+    let a = if a.elided { lay(title, strong(size - 1.5), SHELL, 2) } else { a };
+    let cut = a.elided || b.elided;
+    let (r, resp) = ui.allocate_exact_size(vec2(w, height), Sense::hover());
+    let y = r.center().y - (a.size().y + b.size().y + 1.0) / 2.0;
+    let under = y + a.size().y + 1.0;
+    ui.painter().galley(Pos2::new(r.left(), y), a, SHELL);
+    ui.painter().galley(Pos2::new(r.left(), under), b, DIM);
+    if cut {
+        resp.on_hover_text(format!("{title}\n{artist}"));
+    }
+}
+
 /// Truncated label that takes its own row.
 pub fn row(ui: &mut Ui, text: &str, font: FontId, color: Color32) -> Response {
     let h = font.size * 1.4;
