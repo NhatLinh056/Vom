@@ -12,7 +12,7 @@ use windows::{
         Graphics::Gdi::*,
         Media::Audio::{eConsole, eRender, Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, IMMDeviceEnumerator, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA},
         Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
-        System::{Com::{StructuredStorage::PROPVARIANT, *}, Variant::VT_LPWSTR, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::CF_HDROP, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, SystemServices::GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, Threading::{CreateMutexW, GetCurrentProcessId}},
+        System::{Com::{StructuredStorage::PROPVARIANT, *}, Variant::VT_LPWSTR, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::CF_HDROP, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, SystemServices::GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
         UI::{HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_OEM_3}, Shell::DROPFILES, WindowsAndMessaging::*},
     },
 };
@@ -28,12 +28,23 @@ pub struct Window {
     _tray: Option<tray_icon::TrayIcon>,
 }
 
+/// The notch is never the window in use, so Windows 11 may run it on slow cores with coarse timers.
+/// Little is drawn, but it has to be on time.
+fn smooth() {
+    let p = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, StateMask: 0 };
+    unsafe {
+        let _ = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &p as *const _ as _, size_of_val(&p) as u32);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
+
 impl Window {
     pub fn new(cc: &eframe::CreationContext, hub: &Hub) -> Self {
         let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Win32(h)) => HWND(h.hwnd.get() as _),
             _ => HWND::default(),
         };
+        smooth();
         Self { hwnd, placed: None, shape: vec![], _tray: tray(hub) }
     }
 

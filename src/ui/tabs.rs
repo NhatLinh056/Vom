@@ -160,7 +160,7 @@ impl App {
                 open.sort_by_key(|t| (t.due.is_none(), t.due));
                 for t in open.iter().take(if next.is_some() { 1 } else { 2 }) {
                     let due = t.due.map(|d| d.format("%H:%M ").to_string()).unwrap_or_default();
-                    row(ui, &format!("{due}{}", t.title), plain(12.0), SHELL).on_hover_text(&t.title);
+                    row(ui, &format!("{due}{}", t.title), plain(12.0), if t.late(wall) { RED } else { SHELL }).on_hover_text(&t.title);
                 }
                 if open.is_empty() && next.is_none() {
                     note(ui, "Không còn việc nào.");
@@ -264,18 +264,13 @@ impl App {
     /// Moves the lyrics when they and the voice disagree.
     fn lyric_tools(&self, ui: &mut Ui) {
         let mut l = self.hub.lock();
-        if l.lyrics.is_empty() {
+        if l.lyrics.is_empty() || l.versions.len() < 2 {
             return;
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             note(ui, "Lời");
-            for (by, t, why) in [(-0.5, "−0,5s", "Lời chạy trước giọng hát"), (0.5, "+0,5s", "Lời chạy sau giọng hát")] {
-                if ui.button(RichText::new(t).font(plain(11.0))).on_hover_text(why).clicked() {
-                    l.nudge += by;
-                }
-            }
-            if l.versions.len() > 1 && ui.button(RichText::new(format!("Bản {}/{}", l.version + 1, l.versions.len())).font(plain(11.0))).on_hover_text("Lời không đúng bản đang nghe thì thử bản khác").clicked() {
+            if ui.button(RichText::new(format!("Bản {}/{}", l.version + 1, l.versions.len())).font(plain(11.0))).on_hover_text("Lời không đúng bản đang nghe thì thử bản khác").clicked() {
                 l.next_version();
             }
         });
@@ -387,7 +382,7 @@ impl App {
         // Another day picked in the calendar shows only what falls on it.
         let mut order: Vec<usize> = (0..self.data.tasks.len()).filter(|&i| day == today || self.data.tasks[i].due.is_some_and(|d| d.date() == day)).collect();
         order.sort_by_key(|&i| { let t = &self.data.tasks[i]; (t.done, t.due.is_none(), t.due) });
-        let (mut flip, mut drop) = (None, None);
+        let (mut flip, mut drop, mut later) = (None, None, None);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             if day != today {
                 head(ui, &format!("{}, {}", net::weekday(day), day.format("%d/%m")));
@@ -411,16 +406,19 @@ impl App {
             for i in order {
                 let t = &self.data.tasks[i];
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, 22.0), Sense::click());
+                let late = t.late(wall);
+                if late {
+                    ui.painter().rect_filled(r.shrink2(vec2(0.0, 1.0)), 7, RED.gamma_multiply(0.16));
+                }
                 let c = r.left_center() + vec2(9.0, 0.0);
-                ui.painter().circle_stroke(c, 6.0, Stroke::new(1.5_f32, if t.done { GREEN } else if resp.hovered() { GOLD } else { DIM }));
+                ui.painter().circle_stroke(c, 6.0, Stroke::new(1.5_f32, if t.done { GREEN } else if resp.hovered() { GOLD } else if late { RED } else { DIM }));
                 let k = ui.ctx().animate_bool_with_time_and_easing(ui.id().with(("done", i, t.title.len())), t.done, 0.25, ease);
                 if k > 0.0 {
                     ui.painter().circle_filled(c, 3.4 * k, GREEN);
                 }
-                let mut right = r.right() - 26.0;
+                let mut right = r.right() - if late { 44.0 } else { 26.0 };
                 if let Some(d) = t.due {
                     let day = match (d.date() - today).num_days() { 0 => String::new(), 1 => "mai ".into(), _ => d.format("%d/%m ").to_string() };
-                    let late = !t.done && d < Local::now().naive_local();
                     right -= line(ui, pos2(right, r.center().y), Align2::RIGHT_CENTER, &format!("{day}{}", d.format("%H:%M")), plain(11.0), if late { RED } else { GOLD }, 100.0) + 8.0;
                 }
                 let w = line(ui, r.left_center() + vec2(22.0, 0.0), Align2::LEFT_CENTER, &t.title, plain(12.5), if t.done { DIM } else { SHELL }, right - r.left() - 22.0);
@@ -429,6 +427,14 @@ impl App {
                     ui.painter().line_segment([a, a + vec2(w * k, 0.0)], Stroke::new(1.0_f32, DIM));
                 }
                 let x = Rect::from_center_size(r.right_center() - vec2(12.0, 0.0), Vec2::splat(22.0));
+                if late {
+                    let z = Rect::from_center_size(r.right_center() - vec2(32.0, 0.0), vec2(18.0, 22.0));
+                    let zr = ui.interact(z, ui.id().with(("later", i)), Sense::click()).on_hover_text("Nhắc lại sau 15 phút");
+                    icon(ui.painter(), z.center(), 5.6, Icon::Clock, if zr.hovered() { GOLD } else { DIM });
+                    if zr.clicked() {
+                        later = Some(i);
+                    }
+                }
                 let xr = ui.interact(x, ui.id().with(("del", i)), Sense::click());
                 if resp.hovered() || xr.hovered() {
                     icon(ui.painter(), x.center(), 7.0, Icon::Cross, if xr.hovered() { RED } else { DIM });
@@ -441,6 +447,10 @@ impl App {
             if self.data.tasks[i].done {
                 self.pet.delight(now);
             }
+            self.touch(now);
+        }
+        if let Some(i) = later {
+            self.data.tasks[i].snooze(wall);
             self.touch(now);
         }
         if let Some(i) = drop {
@@ -810,6 +820,7 @@ impl App {
                 };
                 num(ui, "Phiên tập trung", &mut s.focus_min, 1..=180, " phút");
                 num(ui, "Nghỉ", &mut s.break_min, 1..=60, " phút");
+                num(ui, "Nhắc lại việc trễ", &mut s.nag_every_min, 0..=120, " phút");
                 num(ui, "Mục tiêu nước", &mut s.water_goal, 1..=16, " ly");
                 num(ui, "Nhắc nước (0 là tắt)", &mut s.water_every_min, 0..=240, " phút");
                 if screens > 1 {

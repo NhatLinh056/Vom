@@ -2,6 +2,7 @@
 use crate::platform;
 use chrono::{Local, NaiveDate, NaiveDateTime};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, OnceLock};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -52,6 +53,8 @@ pub struct Settings {
     pub break_min: u32,
     pub water_goal: u32,
     pub water_every_min: u32,
+    /// How often to bring up tasks whose time has passed. 0 leaves only the mark on the notch.
+    pub nag_every_min: u32,
 }
 
 /// Skips tabs this version doesn't have, so one dropped tab can't cost someone all their settings.
@@ -83,6 +86,7 @@ impl Default for Settings {
             break_min: 5,
             water_goal: 8,
             water_every_min: 0,
+            nag_every_min: 15,
         }
     }
 }
@@ -126,6 +130,26 @@ pub struct Task {
     pub reminded: bool,
 }
 
+impl Task {
+    pub fn late(&self, wall: NaiveDateTime) -> bool {
+        !self.done && self.due.is_some_and(|d| d <= wall)
+    }
+    /// Asks for it again a little later, bell included.
+    pub fn snooze(&mut self, wall: NaiveDateTime) {
+        self.due = Some(wall + chrono::Duration::minutes(15));
+        self.reminded = false;
+    }
+}
+
+/// "20p", "3g", "2 ngày": short enough for the closed notch.
+pub fn ago(from: NaiveDateTime, wall: NaiveDateTime) -> String {
+    match (wall - from).num_minutes().max(1) {
+        m @ 0..=59 => format!("{m}p"),
+        m @ 60..=1439 => format!("{}g", m / 60),
+        m => format!("{} ngày", m / 1440),
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Data {
@@ -144,6 +168,12 @@ pub struct Data {
 impl Data {
     pub fn water_today(&self) -> u32 {
         self.water.get(&Local::now().date_naive()).copied().unwrap_or(0)
+    }
+    /// Tasks whose time came and went undone, the longest waiting first.
+    pub fn late(&self, wall: NaiveDateTime) -> Vec<&Task> {
+        let mut l: Vec<_> = self.tasks.iter().filter(|t| t.late(wall)).collect();
+        l.sort_by_key(|t| t.due);
+        l
     }
     pub fn focus_today(&self) -> u32 {
         self.focus.get(&Local::now().date_naive()).copied().unwrap_or(0)
@@ -169,12 +199,49 @@ pub fn load<T: DeserializeOwned + Default>(name: &str) -> T {
 }
 
 /// Writes beside the old file and swaps, so a crash can't leave half a file.
-pub fn save<T: Serialize>(name: &str, v: &T) -> std::io::Result<()> {
+fn write(name: &str, bytes: &[u8]) -> std::io::Result<()> {
     fs::create_dir_all(dir())?;
     let path = dir().join(name);
     let tmp = path.with_extension("tmp");
-    fs::write(&tmp, serde_json::to_vec_pretty(v)?)?;
+    fs::write(&tmp, bytes)?;
     fs::rename(tmp, path)
+}
+
+enum Job {
+    Write(&'static str, Vec<u8>),
+    Tell(mpsc::Sender<()>),
+}
+
+/// Set when the last write didn't work.
+pub static SAVE_FAILED: AtomicBool = AtomicBool::new(false);
+
+fn writer() -> &'static mpsc::Sender<Job> {
+    static TX: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || for job in rx {
+            match job {
+                Job::Write(name, bytes) => SAVE_FAILED.store(write(name, &bytes).is_err(), Ordering::Relaxed),
+                Job::Tell(done) => { let _ = done.send(()); }
+            }
+        });
+        tx
+    })
+}
+
+/// Saves on another thread: a virus scanner looking over the file must not hold up a frame.
+pub fn save<T: Serialize>(name: &'static str, v: &T) {
+    match serde_json::to_vec_pretty(v) {
+        Ok(bytes) => { let _ = writer().send(Job::Write(name, bytes)); }
+        Err(_) => SAVE_FAILED.store(true, Ordering::Relaxed),
+    }
+}
+
+/// Waits for everything handed to `save` to be on disk.
+pub fn finish() {
+    let (tx, rx) = mpsc::channel();
+    let _ = writer().send(Job::Tell(tx));
+    let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
 }
 
 pub fn seal_key(plain: &str) -> String {
@@ -215,14 +282,27 @@ mod tests {
         assert_eq!((old.tabs, old.city.as_str()), (vec![(Tab::Shelf, false), (Tab::Home, true)], "Huế"));
     }
     #[test]
+    fn late_tasks() {
+        let wall = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap().and_hms_opt(12, 0, 0).unwrap();
+        let t = |mins: i64, done| Task { title: format!("{mins}"), due: Some(wall - chrono::Duration::minutes(mins)), done, reminded: true };
+        let mut d = Data { tasks: vec![t(20, false), t(-5, false), t(300, false), t(90, true), Task { title: "x".into(), due: None, done: false, reminded: false }], ..Default::default() };
+        assert_eq!(d.late(wall).iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["300", "20"]);
+        d.tasks[2].snooze(wall);
+        assert_eq!(d.late(wall).len(), 1);
+        assert!(!d.tasks[2].reminded && d.tasks[2].late(wall + chrono::Duration::minutes(15)));
+        assert_eq!([0, 59, 60, 1439, 2880].map(|m| ago(wall - chrono::Duration::minutes(m), wall)), ["1p", "59p", "1g", "23g", "2 ngày"]);
+    }
+    #[test]
     fn round_trip_and_recovery() {
         let d = std::env::temp_dir().join(format!("vom-test-{}", std::process::id()));
         std::env::set_var("VOM_DIR", &d);
         let mut data = Data::default();
         data.notes = "ghi chú".into();
         data.water.insert(Local::now().date_naive(), 3);
-        save("data.json", &data).unwrap();
-        save("data.json", &data).unwrap();
+        save("data.json", &Data::default());
+        save("data.json", &data);
+        finish();
+        assert!(!SAVE_FAILED.load(Ordering::Relaxed));
         let back: Data = load("data.json");
         assert_eq!((back.notes.as_str(), back.water_today()), ("ghi chú", 3));
         fs::write(d.join("data.json"), "{oops").unwrap();

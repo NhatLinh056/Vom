@@ -93,6 +93,14 @@ pub struct App {
     to_google: bool,
     day: Option<chrono::NaiveDate>,
     told: HashSet<(chrono::NaiveDateTime, String)>,
+    /// When to bring up undone tasks next.
+    nag_at: f64,
+    /// Typical time between frames on this screen.
+    beat: f32,
+    /// What the closed notch is showing and since when, so new content fades in.
+    face: (u8, f64),
+    /// The message just taken down, fading out.
+    gone: Option<(Toast, f64)>,
     demo: Option<Demo>,
 }
 
@@ -150,6 +158,10 @@ impl App {
             to_google: true,
             day: None,
             told: HashSet::new(),
+            nag_at: 20.0,
+            beat: 1.0 / 60.0,
+            face: (0, -9.0),
+            gone: None,
             demo: None,
         };
         app.tab = app.set.shown().next().unwrap_or(Tab::Home);
@@ -209,9 +221,16 @@ impl App {
         if self.demo.is_some() {
             return;
         }
-        let a = self.data_dirty.take().map_or(Ok(()), |_| store::save("data.json", &self.data));
-        let b = if std::mem::take(&mut self.set_dirty) | self.save_at.take().is_some() { store::save("settings.json", &self.set) } else { Ok(()) };
-        let bad = a.is_err() || b.is_err();
+        if self.data_dirty.take().is_some() {
+            store::save("data.json", &self.data);
+        }
+        if std::mem::take(&mut self.set_dirty) | self.save_at.take().is_some() {
+            store::save("settings.json", &self.set);
+        }
+    }
+
+    fn check_saves(&mut self) {
+        let bad = store::SAVE_FAILED.load(std::sync::atomic::Ordering::Relaxed);
         if bad && !self.save_failed {
             self.hub.lock().toast(Toast::Alarm { title: "Không lưu được dữ liệu".into(), detail: store::dir().display().to_string() });
         }
@@ -249,10 +268,14 @@ impl App {
             rang = true;
             self.hub.lock().toast(Toast::Alarm { title: t.title.clone(), detail: "Đến giờ rồi".into() });
         }
+        let every = self.set.nag_every_min as f64 * 60.0;
         if rang {
             platform::beep();
             self.touch(now);
+            self.nag_at = now + every;
         }
+        self.nag(now, every, wall);
+        self.check_saves();
         let every = self.set.water_every_min as f64 * 60.0;
         if every > 0.0 && now - self.water_at >= every {
             self.water_at = now;
@@ -303,7 +326,7 @@ impl App {
             self.flush();
         }
         if self.toast.as_ref().is_some_and(|t| now >= t.1) {
-            self.toast = None;
+            self.gone = self.toast.take().map(|t| (t.0, now));
         }
         let mut l = self.hub.lock();
         // Someone turning a knob is looking for it now, so only an alarm may stand in the way.
@@ -316,6 +339,38 @@ impl App {
                     self.toast = Some((t, now + if alarm { 7.0 } else { 2.2 }));
                     break;
                 }
+            }
+        }
+    }
+
+    /// Brings undone tasks up again. Someone looking at the notch, or at something full screen, is left alone.
+    fn nag(&mut self, now: f64, every: f64, wall: chrono::NaiveDateTime) {
+        self.nag_at = self.nag_at.min(now + every.max(60.0));
+        if self.open {
+            self.nag_at = self.nag_at.max(now + 60.0);
+        }
+        if every == 0.0 || now < self.nag_at || self.demo.is_some() || (self.set.hide_on_fullscreen && self.hub.lock().fullscreen) {
+            return;
+        }
+        self.nag_at = now + every;
+        let late = self.data.late(wall);
+        let Some((first, due)) = late.first().and_then(|t| Some((t, t.due?))) else { return };
+        let (title, detail) = match late.len() {
+            1 => (first.title.clone(), format!("Chưa làm, trễ {}", store::ago(due, wall))),
+            n => (format!("Còn {n} việc chưa làm"), late.iter().map(|t| t.title.as_str()).collect::<Vec<_>>().join(", ")),
+        };
+        self.hub.lock().toast(Toast::Alarm { title, detail });
+        platform::beep();
+    }
+
+    /// Opening the notch because it says something is undone should land on that thing.
+    fn face_tasks(&mut self) {
+        let asked = matches!(self.toast, Some((Toast::Alarm { .. }, _))) || (self.timer.is_none() && !self.playing());
+        if asked && self.set.shown().any(|t| t == Tab::Today) && !self.data.late(Local::now().naive_local()).is_empty() {
+            (self.tab, self.day, self.month) = (Tab::Today, None, 0);
+            // Seen now, so it needn't come back when the notch closes.
+            if matches!(self.toast, Some((Toast::Alarm { .. }, _))) {
+                self.toast = None;
             }
         }
     }
@@ -407,17 +462,49 @@ impl App {
             return if two { vec2(270.0, 42.0) } else { vec2(236.0, 30.0) };
         }
         let playing = self.playing();
+        let late = self.late_face();
+        // Room for the red count beside whatever else is showing.
+        let extra = if late.is_some() { 1.0 } else { 0.0 };
         match lyric {
             Some((t, _)) if self.timer.is_none() => {
                 let w = ui.fonts(|f| f.layout_no_wrap(t.clone(), plain(12.5), SHELL).size().x);
-                vec2((w + 84.0).clamp(150.0, 440.0), 26.0)
+                vec2((w + 84.0 + 32.0 * extra).clamp(150.0, 440.0), 26.0)
             }
-            _ if self.timer.is_some() => vec2(136.0, 24.0),
-            _ if playing => vec2(92.0, 24.0),
+            _ if self.timer.is_some() => vec2(136.0 + 20.0 * extra, 24.0),
+            _ if playing => vec2(92.0 + 20.0 * extra, 24.0),
+            _ if late.is_some() => {
+                let (title, tail, _) = late.unwrap_or_default();
+                let w = ui.fonts(|f| f.layout_no_wrap(title, plain(12.5), SHELL).size().x + f.layout_no_wrap(tail, strong(11.0), SHELL).size().x);
+                vec2((w + 56.0).clamp(130.0, 260.0), 24.0)
+            }
             _ if self.low_battery().is_some() => vec2(72.0, 20.0),
             // Nothing going on: a thin lip, just enough to aim at.
             _ if self.watched() => vec2(84.0, 11.0),
             _ => vec2(84.0, 7.0),
+        }
+    }
+
+    /// The task that has waited longest, how late or how many more there are, and the count.
+    fn late_face(&self) -> Option<(String, String, usize)> {
+        let wall = Local::now().naive_local();
+        let l = self.data.late(wall);
+        let t = l.first()?;
+        let tail = if l.len() > 1 { format!("+{}", l.len() - 1) } else { format!("trễ {}", store::ago(t.due?, wall)) };
+        Some((t.title.clone(), tail, l.len()))
+    }
+
+    /// Which kind of thing the closed notch shows.
+    fn face_kind(&self, lyric: bool) -> u8 {
+        match &self.toast {
+            Some((Toast::Volume { .. }, _)) => 1,
+            Some((Toast::Brightness(_), _)) => 2,
+            Some((Toast::Info { .. }, _)) => 3,
+            Some((Toast::Alarm { .. }, _)) => 4,
+            None if self.timer.is_some() => 5,
+            None if self.playing() => if lyric { 6 } else { 7 },
+            None if self.late_face().is_some() => 8,
+            None if self.low_battery().is_some() => 9,
+            None => 0,
         }
     }
 
@@ -436,9 +523,8 @@ impl App {
         lrc::current(&l.lyrics, pos).map(|i| (l.lyrics[i].text.clone(), pos - l.lyrics[i].at)).filter(|x| !x.0.is_empty())
     }
 
-    fn draw_closed(&self, ui: &mut Ui, r: Rect, lyric: Option<&(String, f64)>, now: f64) {
+    fn draw_toast(&self, ui: &mut Ui, r: Rect, t: &Toast) {
         let p = ui.painter().clone();
-        if let Some((t, _)) = &self.toast {
             let inner = r.shrink2(vec2(18.0, 0.0));
             match t {
                 Toast::Volume { level, muted } => {
@@ -464,8 +550,22 @@ impl App {
                     }
                 }
             }
-            return;
+    }
+
+    fn draw_closed(&self, ui: &mut Ui, r: Rect, lyric: Option<&(String, f64)>, now: f64) {
+        if let Some((t, _)) = &self.toast {
+            return self.draw_toast(ui, r, t);
         }
+        let p = ui.painter().clone();
+        let late = self.late_face();
+        // A ring spreads from the red mark a few times at the top of each minute: seen, not nagging.
+        let ring = |c: Pos2, size: f32| {
+            let s = Local::now().timestamp_millis().rem_euclid(60_000) as f32 / 1000.0;
+            if s < PULSE {
+                let k = (s / 1.2).fract();
+                p.circle_filled(c, size + 5.0 * ease(k), RED.gamma_multiply(0.45 * (1.0 - k)));
+            }
+        };
         let (low, playing) = (self.low_battery(), self.playing());
         let mid = r.center().y - 0.5;
         let (left, right) = (r.left() + 9.0, r.right() - 10.0);
@@ -485,7 +585,7 @@ impl App {
             if let Some((t, age)) = lyric {
                 // Each new line rises into place.
                 let k = ease((*age / 0.3) as f32);
-                line(ui, Pos2::new(r.center().x, mid + (1.0 - k) * 6.0), Align2::CENTER_CENTER, t, plain(12.5), SHELL.gamma_multiply(k), r.width() - 74.0);
+                line(ui, Pos2::new(r.center().x, mid + (1.0 - k) * 6.0), Align2::CENTER_CENTER, t, plain(12.5), SHELL.gamma_multiply(k), r.width() - if late.is_some() { 106.0 } else { 74.0 });
                 dots = left + 23.0;
             }
             for i in 0..4 {
@@ -493,9 +593,23 @@ impl App {
                 let h = 3.5 + 4.5 * (k.sin() * (k * 0.63).cos()).abs() * 1.6;
                 p.rect_filled(Rect::from_center_size(Pos2::new(right - 14.0 + i as f32 * 4.6, mid), vec2(2.6, h)), 1, self.accent());
             }
+        } else if let Some((title, tail, _)) = &late {
+            let c = Pos2::new(left + 7.0, mid);
+            ring(c, 5.0);
+            p.circle_stroke(c, 5.0, egui::Stroke::new(1.8_f32, RED));
+            let used = line(ui, Pos2::new(right - 2.0, mid), Align2::RIGHT_CENTER, tail, strong(11.0), RED, 90.0);
+            line(ui, Pos2::new(left + 19.0, mid), Align2::LEFT_CENTER, title, plain(12.5), SHELL, right - left - 29.0 - used);
+            dots = r.right() - 5.0;
         } else if let Some(b) = low {
             line(ui, r.center(), Align2::CENTER_CENTER, &format!("Pin {b}%"), strong(11.0), RED, 60.0);
             dots = left;
+        }
+        if let Some((_, _, n)) = late.as_ref().filter(|_| playing || self.timer.is_some()) {
+            let c = Pos2::new(dots + 4.0, mid);
+            ring(c, 6.5);
+            p.circle_filled(c, 6.5, RED);
+            p.text(c, Align2::CENTER_CENTER, n.min(&9), strong(9.5), Color32::BLACK);
+            dots += 17.0;
         }
         if self.watched() {
             let l = self.hub.lock();
@@ -567,6 +681,23 @@ impl App {
     }
 }
 
+/// Seconds at the top of each minute that an undone task's mark pulses for.
+const PULSE: f32 = 3.0;
+/// Seconds an old message takes to fade.
+const FADE: f64 = 0.16;
+
+/// Frames land on the screen evenly even when the clock says otherwise. Moving by the usual gap instead
+/// of the measured one takes the shiver out of motion; a real hitch or a new refresh rate still counts.
+fn steady(beat: &mut f32, dt: f32) -> f32 {
+    if (dt - *beat).abs() < *beat * 0.4 {
+        *beat += (dt - *beat) * 0.08;
+        return *beat;
+    }
+    // Drifts there within a dozen frames if this is the new normal.
+    *beat += (dt.clamp(0.002, 0.034) - *beat) * 0.2;
+    dt
+}
+
 /// Adds a bay under the notch outline for the pet to hang in.
 fn with_pet(mut shape: Vec<Pos2>, at: Option<f32>, spread: f32) -> Vec<Pos2> {
     let Some(x) = at else { return shape };
@@ -597,6 +728,7 @@ impl eframe::App for App {
         self.set_dirty = true;
         self.data_dirty = Some(0.0);
         self.flush();
+        store::finish();
     }
 
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
@@ -618,6 +750,7 @@ impl eframe::App for App {
             if self.open && self.pinned {
                 (self.open, self.pinned) = (false, false);
             } else {
+                self.face_tasks();
                 (self.open, self.pinned) = (true, true);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
@@ -632,6 +765,7 @@ impl eframe::App for App {
             let on_pet = self.open && self.pet.out > 0.5 && mouse.is_some_and(|p| p.distance(self.pet.pos) < 26.0);
             (on_pet || mouse.is_some_and(|p| body.contains(p)), files, !i.raw.hovered_files.is_empty(), i.pointer.any_pressed(), i.stable_dt.min(0.05))
         });
+        let dt = steady(&mut self.beat, dt);
         let is_key = |f: &PathBuf| f.extension().is_some_and(|x| x == "json") && f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("client_secret"));
         if dragging || !dropped.is_empty() {
             self.open = true;
@@ -661,6 +795,9 @@ impl eframe::App for App {
             if self.open != want && (want == false || self.set.open_on_hover) {
                 let since = *self.edge_since.get_or_insert(now);
                 if now - since >= if want { 0.07 } else { 0.35 } {
+                    if want && !dragging {
+                        self.face_tasks();
+                    }
                     self.open = want;
                     self.edge_since = None;
                 }
@@ -669,6 +806,7 @@ impl eframe::App for App {
                 self.edge_since = None;
             }
             if hovering && pressed && !self.open {
+                self.face_tasks();
                 self.open = true;
             }
         }
@@ -780,6 +918,24 @@ impl eframe::App for App {
                 self.draw_open(&mut c, now, frame);
             }
             let rest = 1.0 - (self.reveal * 4.0).min(1.0);
+            let kind = self.face_kind(lyric.is_some());
+            if kind != self.face.0 {
+                self.face = (kind, now);
+            }
+            if self.toast.is_some() || self.gone.as_ref().is_some_and(|g| now - g.1 > FADE) {
+                self.gone = None;
+            }
+            if let (Some((t, at)), true) = (&self.gone, rest > 0.0) {
+                // The last message fades where it stood while the notch closes in around it.
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("gone"));
+                c.set_clip_rect(clip);
+                c.set_opacity(rest * (1.0 - ((now - at) / FADE) as f32));
+                let tall = if matches!(t, Toast::Info { detail, .. } | Toast::Alarm { detail, .. } if !detail.is_empty()) { 42.0 } else { 30.0 };
+                self.draw_toast(&mut c, Rect::from_center_size(Pos2::new(cx, tall / 2.0), vec2(if tall > 40.0 { 270.0 } else { 236.0 }, tall)), t);
+            }
+            // Something new waits for the old to clear, then fades in as the notch takes its shape.
+            let wait = if self.gone.is_some() { FADE * 0.6 } else { 0.0 };
+            let rest = if self.demo.is_some() { rest } else { rest * ease(((now - self.face.1 - wait) / 0.2) as f32) };
             if rest > 0.0 {
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("closed"));
                 c.set_clip_rect(clip);
@@ -796,7 +952,7 @@ impl eframe::App for App {
                 c.set_clip_rect(clip);
                 egui::Image::new(&a.1).corner_radius((r.width() * 0.09).max(4.0) as u8).paint_at(&c, r);
             }
-            if moving || now - self.turn.0 < 0.45 {
+            if moving || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.gone.is_some() {
                 ctx.request_repaint();
             }
         });
@@ -812,6 +968,12 @@ impl App {
         if self.timer.is_some_and(|t| t.running()) {
             wait = wait.min(if hidden { 1.0 } else { 0.25 });
         }
+        if !self.open && !hidden && Local::now().second() < PULSE as u32 && self.late_face().is_some() {
+            wait = 0.0;
+        }
+        if self.set.nag_every_min > 0 && !self.open {
+            wait = wait.min((self.nag_at - now).max(1.0));
+        }
         if let Some((_, until)) = &self.toast {
             wait = wait.min((until - now).max(0.02));
         }
@@ -820,10 +982,10 @@ impl App {
         }
         let l = self.hub.lock();
         if l.media.as_ref().is_some_and(|m| m.playing) && !hidden {
-            // 30 a second for the closed notch's bars; the open lyrics need full speed only as a line changes.
+            // 60 a second for the closed notch's bars; the open lyrics need full speed only as a line changes.
             let pos = l.sung();
             let gliding = lrc::current(&l.lyrics, pos).is_some_and(|i| pos - l.lyrics[i].at < 0.4);
-            wait = wait.min(if gliding { 0.0 } else if self.open { 0.1 } else { 0.033 });
+            wait = wait.min(if gliding { 0.0 } else if self.open { 0.1 } else { 0.016 });
         }
         if self.pet.out > 0.0 && !hidden {
             wait = wait.min(if !self.open && self.pet.resting() && now - self.pet_seen > 14.0 { 0.07 } else { 0.0 });
@@ -850,10 +1012,10 @@ struct Demo {
     asked: bool,
 }
 
-const SHOTS: [(&str, Option<Tab>); 14] = [
+const SHOTS: [(&str, Option<Tab>); 17] = [
     ("01-ranh", None), ("02-loi-nhac", None), ("03-am-luong", None), ("04-hen-gio", None),
     ("05-nha", Some(Tab::Home)), ("06-nhac", Some(Tab::Music)), ("07-hom-nay", Some(Tab::Today)), ("08-hen-gio", Some(Tab::Timer)),
-    ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)), ("13-them-lich", Some(Tab::Today)), ("14-an-loi", Some(Tab::Music)),
+    ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)), ("13-them-lich", Some(Tab::Today)), ("14-an-loi", Some(Tab::Music)), ("15-viec-tre", None), ("16-viec-tre-khi-nghe-nhac", None), ("17-viec-tre-hom-nay", Some(Tab::Today)),
 ];
 
 impl Demo {
@@ -943,7 +1105,20 @@ impl App {
             l.counted = true;
             l.versions = vec![l.lyrics.clone(); 3];
         }
-        if d.step >= 12 {
+        if d.step == 14 && !self.data.tasks.iter().any(|t| t.title == "Gửi ảnh cho khách") {
+            let wall = Local::now().naive_local();
+            self.data.tasks.push(store::Task { title: "Gửi ảnh cho khách".into(), due: Some(wall - chrono::Duration::minutes(20)), done: false, reminded: true });
+            self.set.pet = PetWhen::Open;
+        }
+        if d.step >= 14 {
+            self.task_in.clear();
+            let mut l = self.hub.lock();
+            l.google = None;
+            if let Some(m) = &mut l.media {
+                m.playing = d.step == 15;
+            }
+        }
+        if d.step == 12 || d.step == 13 {
             let mut l = self.hub.lock();
             l.google.get_or_insert_with(|| std::sync::Arc::new(Account::new(Default::default(), String::new(), String::new(), String::new())));
             self.task_in = "mai 9h-10h30 họp nhóm".into();
@@ -957,3 +1132,24 @@ impl App {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn frames_are_evened_out() {
+        for fps in [60.0f32, 144.0] {
+            let (mut beat, mut real, mut used, mut worst) = (1.0 / 60.0, 0.0, 0.0, 0.0f32);
+            for i in 0..600 {
+                let dt = (1.0 + 0.25 * (i as f32 * 2.4).sin()) / fps;
+                let got = steady(&mut beat, dt);
+                if i > 60 {
+                    (real, used, worst) = (real + dt, used + got, worst.max((got * fps - 1.0).abs()));
+                }
+            }
+            assert!(worst < 0.04, "{fps}: {worst}");
+            assert!((used / real - 1.0).abs() < 0.01, "time neither gained nor lost");
+        }
+        assert_eq!(steady(&mut 0.0166, 0.05), 0.05, "a real hitch is not hidden");
+    }
+}
