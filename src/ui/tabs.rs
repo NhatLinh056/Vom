@@ -609,12 +609,12 @@ impl App {
         let l = self.hub.lock();
         let (text, bad) = if !self.cal_note.is_empty() {
             (self.cal_note.clone(), true)
-        } else if l.events_loading {
+        } else if l.events_loading && l.events.is_empty() {
             ("Đang tải lịch…".into(), false)
         } else if !l.events_err.is_empty() {
             (l.events_err.clone(), true)
         } else if n > 0 {
-            (format!("Đã nối {n} lịch, {} sự kiện sắp tới. Tự cập nhật mỗi 10 phút.", l.events.iter().filter(|e| e.end > Local::now().naive_local()).count()), false)
+            (format!("Đã nối {n} lịch, {} sự kiện sắp tới. Tự cập nhật mỗi phút.", l.events.iter().filter(|e| e.end > Local::now().naive_local()).count()), false)
         } else {
             ("Chọn tên lịch, mục Tích hợp lịch, chép \"Địa chỉ bí mật ở định dạng iCal\".".into(), false)
         };

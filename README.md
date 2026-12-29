@@ -8,7 +8,7 @@ Trong Cài đặt: bấm một tab để ẩn hoặc hiện, kéo để đổi t
 
 ## Lịch Google
 
-Trên máy tính, mở Google Calendar > Cài đặt > chọn tên lịch > Tích hợp lịch > chép "Địa chỉ bí mật ở định dạng iCal", rồi dán vào Cài đặt của Vòm. Vòm chỉ đọc lịch, cập nhật 10 phút một lần và nhắc trước 10 phút. Ai có link này đều đọc được lịch, nên đừng gửi cho người khác; lỡ lộ thì bấm Đặt lại ngay trong trang đó của Google.
+Trên máy tính, mở Google Calendar > Cài đặt > chọn tên lịch > Tích hợp lịch > chép "Địa chỉ bí mật ở định dạng iCal", rồi dán vào Cài đặt của Vòm. Vòm chỉ đọc lịch, cập nhật mỗi phút và mỗi khi mở notch (lịch quá lớn hoặc đang lỗi mạng thì 5 phút) và nhắc trước 10 phút. Ai có link này đều đọc được lịch, nên đừng gửi cho người khác; lỡ lộ thì bấm Đặt lại ngay trong trang đó của Google.
 
 ## Lời bài hát
 

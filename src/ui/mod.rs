@@ -247,7 +247,10 @@ impl App {
             self.weather_at = Some(now);
             self.hub.fetch_weather(self.set.city.clone());
         }
-        if self.demo.is_none() && !self.set.calendars.is_empty() && self.cal_at.is_none_or(|t| now - t > 600.0) {
+        let (every, busy) = { let l = self.hub.lock(); (l.calendar_every(), l.events_loading) };
+        // Opening the notch is when someone looks, so it checks again right then.
+        let due = |t: f64| now - t > every || self.opened > t && now - t > 10.0;
+        if self.demo.is_none() && !self.set.calendars.is_empty() && self.cal_at.is_none_or(|t| due(t) && (!busy || now - t > 90.0)) {
             self.sync_calendar(now);
         }
         let events = self.hub.lock().events.clone();

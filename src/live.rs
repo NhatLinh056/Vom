@@ -61,6 +61,8 @@ pub struct Live {
     pub weather_err: String,
     pub events: Arc<Vec<Event>>,
     pub events_err: String,
+    feeds: Vec<Feed>,
+    cal_round: u64,
     pub events_loading: bool,
     pub toasts: VecDeque<Toast>,
     pub hotkey: bool,
@@ -84,6 +86,10 @@ impl Live {
             self.version = (self.version + 1) % self.versions.len();
             self.lyrics = self.versions[self.version].clone();
         }
+    }
+    /// Seconds between looks at the calendars: every minute, but gently when they are large or failing.
+    pub fn calendar_every(&self) -> f64 {
+        if !self.events_err.is_empty() || self.feeds.iter().map(|f| f.size).sum::<usize>() > 2 << 20 { 300.0 } else { 58.0 }
     }
     pub fn toast(&mut self, t: Toast) {
         // A volume drag sends dozens: only the latest matters.
@@ -173,32 +179,84 @@ impl Hub {
 
     pub fn fetch_calendars(&self, links: Vec<String>) {
         if links.is_empty() {
-            return self.set(|l| (l.events, l.events_err, l.events_loading) = (Default::default(), String::new(), false));
+            return self.set(|l| {
+                l.cal_round += 1;
+                l.feeds.clear();
+                (l.events, l.events_err, l.events_loading) = (Default::default(), String::new(), false);
+            });
         }
-        self.set(|l| l.events_loading = true);
+        let round = {
+            let mut l = self.lock();
+            l.events_loading = true;
+            l.cal_round += 1;
+            l.cal_round
+        };
         self.go(move |h| {
             let now = chrono::Local::now().naive_local();
             let (from, to) = (now - chrono::Duration::days(62), now + chrono::Duration::days(400));
-            let mut all = vec![];
             let mut err = String::new();
+            let old = h.lock().feeds.clone();
+            let mut feeds = vec![];
             for u in &links {
-                let got = crate::net::calendar(u).and_then(|t| ics::parse(&t, from, to, |x| x.with_timezone(&chrono::Local).naive_local()).ok_or("Link này không trả về lịch.".into()));
+                let id = digest(u);
+                let was = old.iter().find(|f| f.id == id);
+                let got = crate::net::calendar(u).and_then(|t| {
+                    // Reading a big calendar is the costly part, so not when it hasn't changed. The day
+                    // counts as a change because repeating events are only worked out so far ahead.
+                    let mark = digest(&(&t, now.date()));
+                    if let Some(f) = was.filter(|f| f.mark == mark) {
+                        return Ok(f.clone());
+                    }
+                    let events = ics::parse(&t, from, to, |x| x.with_timezone(&chrono::Local).naive_local()).ok_or("Link này không trả về lịch.")?;
+                    Ok(Feed { id, mark, size: t.len(), events: Arc::new(events) })
+                });
                 match got {
-                    Ok(v) => all.extend(v),
-                    Err(e) => err = e,
+                    Ok(f) => feeds.push(f),
+                    Err(e) => {
+                        // A dropped connection shouldn't blank a calendar that was already showing.
+                        err = e;
+                        feeds.extend(was.cloned());
+                    }
                 }
             }
-            all.sort_by_key(|e| (e.start, !e.all_day));
-            h.set(|l| {
-                // A dropped connection shouldn't blank a calendar that was already showing.
-                if err.is_empty() || !all.is_empty() {
-                    l.events = Arc::new(all);
-                }
-                (l.events_err, l.events_loading) = (err, false);
+            let same = feeds.len() == old.len() && feeds.iter().zip(&old).all(|(a, b)| (a.id, a.mark) == (b.id, b.mark));
+            let all = (!same).then(|| {
+                let mut v: Vec<Event> = feeds.iter().flat_map(|f| f.events.iter().cloned()).collect();
+                v.sort_by_key(|e| (e.start, !e.all_day));
+                v
             });
+            let mut l = h.lock();
+            // A link added or removed meanwhile has started a newer round; that one decides.
+            if l.cal_round != round {
+                return;
+            }
+            let wake = !same || l.events_err != err;
+            if let Some(v) = all {
+                l.events = Arc::new(v);
+            }
+            (l.feeds, l.events_err, l.events_loading) = (feeds, err, false);
+            drop(l);
+            if wake {
+                h.ctx.request_repaint();
+            }
         });
     }
+}
 
+/// One calendar as last downloaded.
+#[derive(Clone)]
+pub struct Feed {
+    id: u64,
+    mark: u64,
+    size: usize,
+    events: Arc<Vec<Event>>,
+}
+
+fn digest(x: &impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    x.hash(&mut h);
+    h.finish()
 }
 
 /// Turns downloaded cover art into something the UI can show.
@@ -221,6 +279,50 @@ mod tests {
         assert_eq!((l.version, &l.lyrics), (0, &one("mẫu a")));
         l.nudge = -1.5;
         assert_eq!(l.sung(), -1.5);
+    }
+    #[test]
+    fn calendars_follow_changes() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = format!("http://{}/a.ics", server.local_addr().unwrap());
+        let day = chrono::Local::now().format("%Y%m%d").to_string();
+        let page = move |t: &str| format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1\r\nDTSTART:{day}T100000Z\r\nDTEND:{day}T110000Z\r\nSUMMARY:{t}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        std::thread::spawn(move || {
+            for body in [Some("Họp A"), Some("Họp A"), Some("Họp B"), None] {
+                let (mut c, _) = server.accept().unwrap();
+                let _ = c.read(&mut [0; 2048]);
+                let (head, body) = body.map_or(("500 Oops", String::new()), |t| ("200 OK", page(t)));
+                let _ = write!(c, "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let (h, _rx) = Hub::new(egui::Context::default());
+        let mut look = || {
+            h.fetch_calendars(vec![link.clone()]);
+            while h.lock().events_loading {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let l = h.lock();
+            (l.events.clone(), l.events_err.is_empty())
+        };
+        let (first, ok) = look();
+        assert!(ok && first.len() == 1 && first[0].title == "Họp A");
+        assert!(Arc::ptr_eq(&first, &look().0), "an unchanged calendar is left alone");
+        assert_eq!(look().0[0].title, "Họp B");
+        let (kept, ok) = look();
+        assert!(!ok && kept[0].title == "Họp B", "a failed look keeps what was there");
+        h.fetch_calendars(vec![]);
+        assert!(h.lock().events.is_empty() && h.lock().events_err.is_empty());
+    }
+    #[test]
+    fn calendar_pace() {
+        let feed = |size| Feed { id: 1, mark: 1, size, events: Default::default() };
+        let mut l = Live { feeds: vec![feed(90_000)], ..Default::default() };
+        assert_eq!(l.calendar_every(), 58.0);
+        l.feeds.push(feed(3 << 20));
+        assert_eq!(l.calendar_every(), 300.0);
+        l = Live { events_err: "lỗi".into(), ..Default::default() };
+        assert_eq!(l.calendar_every(), 300.0);
+        assert!(digest(&("a", 1)) == digest(&("a", 1)) && digest(&("a", 1)) != digest(&("b", 1)));
     }
     #[test]
     fn volume_toasts_collapse() {
