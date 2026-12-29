@@ -1,5 +1,5 @@
 //! What the machine is doing right now. Background threads write it, the notch draws it.
-use crate::{core::{ics::{self, Event}, lrc::Line}, net::Weather, platform};
+use crate::{core::{ics::{self, Event}, lrc::Line}, google::Account, net::Weather, platform};
 use std::{collections::VecDeque, sync::{mpsc, Arc, Mutex, MutexGuard}, time::{Duration, Instant}};
 
 #[derive(Clone, Default, PartialEq)]
@@ -63,6 +63,20 @@ pub struct Live {
     pub events_err: String,
     feeds: Vec<Feed>,
     cal_round: u64,
+    pub google: Option<Arc<Account>>,
+    google_events: Vec<Event>,
+    pub google_err: String,
+    pub google_cals: usize,
+    /// The browser is open on Google's sign-in page.
+    pub google_waiting: bool,
+    pub google_round: u64,
+    /// A token to keep, and word that the kept one no longer works.
+    pub google_new: Option<String>,
+    pub google_lost: bool,
+    pub google_poke: bool,
+    pub adding: bool,
+    /// What was typed, and why it didn't reach Google.
+    pub add_failed: Option<(String, String)>,
     pub events_loading: bool,
     pub toasts: VecDeque<Toast>,
     pub hotkey: bool,
@@ -86,6 +100,18 @@ impl Live {
             self.version = (self.version + 1) % self.versions.len();
             self.lyrics = self.versions[self.version].clone();
         }
+    }
+    pub fn set_google_events(&mut self, v: Vec<Event>) {
+        self.google_events = v;
+        self.mix_events();
+    }
+    /// One list out of every source. The same calendar connected both ways shows once.
+    fn mix_events(&mut self) {
+        let mut v: Vec<Event> = self.google_events.iter().chain(self.feeds.iter().flat_map(|f| f.events.iter())).cloned().collect();
+        // Google's copy carries a link, so it sorts ahead of its twin and is the one kept.
+        v.sort_by(|a, b| (a.start, !a.all_day, &a.title, a.end, a.link.is_empty()).cmp(&(b.start, !b.all_day, &b.title, b.end, b.link.is_empty())));
+        v.dedup_by(|b, a| b.link.is_empty() && (a.start, a.end, a.all_day, &a.title) == (b.start, b.end, b.all_day, &b.title));
+        self.events = Arc::new(v);
     }
     /// Seconds between looks at the calendars: every minute, but gently when they are large or failing.
     pub fn calendar_every(&self) -> f64 {
@@ -182,7 +208,8 @@ impl Hub {
             return self.set(|l| {
                 l.cal_round += 1;
                 l.feeds.clear();
-                (l.events, l.events_err, l.events_loading) = (Default::default(), String::new(), false);
+                (l.events_err, l.events_loading) = (String::new(), false);
+                l.mix_events();
             });
         }
         let round = {
@@ -220,21 +247,16 @@ impl Hub {
                 }
             }
             let same = feeds.len() == old.len() && feeds.iter().zip(&old).all(|(a, b)| (a.id, a.mark) == (b.id, b.mark));
-            let all = (!same).then(|| {
-                let mut v: Vec<Event> = feeds.iter().flat_map(|f| f.events.iter().cloned()).collect();
-                v.sort_by_key(|e| (e.start, !e.all_day));
-                v
-            });
             let mut l = h.lock();
             // A link added or removed meanwhile has started a newer round; that one decides.
             if l.cal_round != round {
                 return;
             }
             let wake = !same || l.events_err != err;
-            if let Some(v) = all {
-                l.events = Arc::new(v);
-            }
             (l.feeds, l.events_err, l.events_loading) = (feeds, err, false);
+            if !same {
+                l.mix_events();
+            }
             drop(l);
             if wake {
                 h.ctx.request_repaint();
@@ -312,6 +334,16 @@ mod tests {
         assert!(!ok && kept[0].title == "Họp B", "a failed look keeps what was there");
         h.fetch_calendars(vec![]);
         assert!(h.lock().events.is_empty() && h.lock().events_err.is_empty());
+    }
+    #[test]
+    fn one_list_from_two_sources() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let e = |t: &str, h: u32, link: &str| Event { title: t.into(), place: String::new(), start: day.and_hms_opt(h, 0, 0).unwrap(), end: day.and_hms_opt(h + 1, 0, 0).unwrap(), all_day: false, link: link.into() };
+        let mut l = Live { feeds: vec![Feed { id: 1, mark: 1, size: 9, events: Arc::new(vec![e("A", 9, ""), e("C", 8, "")]) }], ..Default::default() };
+        l.set_google_events(vec![e("A", 9, "x"), e("B", 9, "y")]);
+        assert_eq!(l.events.iter().map(|e| (e.title.as_str(), e.link.as_str())).collect::<Vec<_>>(), [("C", ""), ("A", "x"), ("B", "y")]);
+        l.set_google_events(vec![]);
+        assert_eq!(l.events.len(), 2);
     }
     #[test]
     fn calendar_pace() {

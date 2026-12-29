@@ -217,6 +217,8 @@ pub enum Icon {
     Check,
     Clock,
     Tray,
+    Calendar,
+    Lines,
 }
 
 pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
@@ -270,6 +272,17 @@ pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
             path(&[(-0.85, 0.1), (-0.85, 0.7), (0.85, 0.7), (0.85, 0.1)], false);
             path(&[(0.0, -0.8), (0.0, 0.25)], false);
             path(&[(-0.35, -0.08), (0.0, 0.27), (0.35, -0.08)], false);
+        }
+        Icon::Calendar => {
+            path(&[(-0.75, -0.6), (0.75, -0.6), (0.75, 0.75), (-0.75, 0.75)], true);
+            path(&[(-0.75, -0.15), (0.75, -0.15)], false);
+            path(&[(-0.35, -0.9), (-0.35, -0.45)], false);
+            path(&[(0.35, -0.9), (0.35, -0.45)], false);
+        }
+        Icon::Lines => {
+            for (y, w) in [(-0.6, 0.45), (-0.05, 0.8), (0.5, 0.6)] {
+                path(&[(-0.8, y), (-0.8 + 2.0 * w, y)], false);
+            }
         }
         Icon::Speaker | Icon::Mute => {
             p.rect_filled(Rect::from_center_size(c - vec2(0.5 * s, 0.0), vec2(0.35, 0.5) * s), CornerRadius::ZERO, col);

@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod core;
+mod google;
 mod live;
 mod net;
 mod platform;

@@ -2,7 +2,7 @@ pub mod style;
 mod pet;
 mod tabs;
 
-use crate::{core::{lrc, timer::{Mode, Timer}}, live::{Hub, Media, Power, Toast}, platform, store::{self, Data, PetWhen, Settings, Tab}};
+use crate::{google::Account, core::{lrc, timer::{Mode, Timer}}, live::{Hub, Media, Power, Toast}, platform, store::{self, Data, PetWhen, Settings, Tab}};
 use chrono::{Local, Timelike};
 use egui::{vec2, Align2, Color32, Context, Event, Key, Pos2, Rect, TextureHandle, Ui, Vec2};
 use pet::{Mood, Pet};
@@ -83,6 +83,10 @@ pub struct App {
     cal_at: Option<f64>,
     cal_in: String,
     cal_note: String,
+    client_in: String,
+    client_note: String,
+    /// Lines with a time go to Google instead of the task list.
+    to_google: bool,
     day: Option<chrono::NaiveDate>,
     told: HashSet<(chrono::NaiveDateTime, String)>,
     demo: Option<Demo>,
@@ -135,6 +139,9 @@ impl App {
             cal_at: None,
             cal_in: String::new(),
             cal_note: String::new(),
+            client_in: String::new(),
+            client_note: String::new(),
+            to_google: true,
             day: None,
             told: HashSet::new(),
             demo: None,
@@ -145,6 +152,10 @@ impl App {
             Some(dir) => app.demo = Some(Demo::fill(&mut app, dir)),
             None => {
                 app.hub.start(rx);
+                if let Some(t) = store::open_key(&app.set.google_token_sealed) {
+                    let secret = store::open_key(&app.set.google_secret_sealed).unwrap_or_default();
+                    app.hub.google_start(std::sync::Arc::new(Account::new(Default::default(), app.set.google_id.clone(), secret, t)));
+                }
                 app.greet_at = Some(2.0);
                 // Each version is a new file; the start-up entry has to point at the one in use.
                 if app.set.autostart {
@@ -246,6 +257,24 @@ impl App {
         if self.demo.is_none() && !self.set.city.is_empty() && self.weather_at.is_none_or(|t| now - t > 1800.0) {
             self.weather_at = Some(now);
             self.hub.fetch_weather(self.set.city.clone());
+        }
+        {
+            let mut l = self.hub.lock();
+            if let Some(t) = l.google_new.take() {
+                self.set.google_token_sealed = store::seal_key(&t);
+                self.set_dirty = true;
+            }
+            if std::mem::take(&mut l.google_lost) {
+                self.set.google_token_sealed.clear();
+                self.set_dirty = true;
+            }
+            if let Some((typed, why)) = l.add_failed.take() {
+                // Give the words back so nothing has to be typed twice.
+                if self.task_in.is_empty() {
+                    self.task_in = typed;
+                }
+                l.toast(Toast::Alarm { title: "Chưa lên được Google".into(), detail: why });
+            }
         }
         let (every, busy) = { let l = self.hub.lock(); (l.calendar_every(), l.events_loading) };
         // Opening the notch is when someone looks, so it checks again right then.
@@ -390,7 +419,7 @@ impl App {
     /// The line being sung and how many seconds ago it began.
     fn lyric_now(&self) -> Option<(String, f64)> {
         let l = self.hub.lock();
-        if !self.set.lyrics_in_notch || !l.media.as_ref().is_some_and(|m| m.playing) {
+        if !self.set.show_lyrics || !self.set.lyrics_in_notch || !l.media.as_ref().is_some_and(|m| m.playing) {
             return None;
         }
         let pos = l.sung();
@@ -591,11 +620,22 @@ impl eframe::App for App {
             let on_pet = self.open && self.pet.out > 0.5 && mouse.is_some_and(|p| p.distance(self.pet.pos) < 26.0);
             (on_pet || mouse.is_some_and(|p| body.contains(p)), files, !i.raw.hovered_files.is_empty(), i.pointer.any_pressed(), i.stable_dt.min(0.05))
         });
+        let is_key = |f: &PathBuf| f.extension().is_some_and(|x| x == "json") && f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("client_secret"));
         if dragging || !dropped.is_empty() {
             self.open = true;
-            self.go(Tab::Shelf, now);
+            // Files for signing in to Google are dropped on the settings page.
+            if self.tab != Tab::Settings || dropped.iter().any(|f| !is_key(f)) {
+                self.go(Tab::Shelf, now);
+            }
         }
         for f in dropped {
+            if is_key(&f) && self.tab == Tab::Settings {
+                let small = std::fs::metadata(&f).is_ok_and(|m| m.len() < 65_536);
+                if self.take_client(&small.then(|| std::fs::read_to_string(&f).ok()).flatten().unwrap_or_default()) {
+                    self.set_dirty = true;
+                }
+                continue;
+            }
             if !self.data.shelf.contains(&f) {
                 self.data.shelf.push(f);
                 self.touch(now);
@@ -795,10 +835,10 @@ struct Demo {
     asked: bool,
 }
 
-const SHOTS: [(&str, Option<Tab>); 12] = [
+const SHOTS: [(&str, Option<Tab>); 14] = [
     ("01-ranh", None), ("02-loi-nhac", None), ("03-am-luong", None), ("04-hen-gio", None),
     ("05-nha", Some(Tab::Home)), ("06-nhac", Some(Tab::Music)), ("07-hom-nay", Some(Tab::Today)), ("08-hen-gio", Some(Tab::Timer)),
-    ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)),
+    ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)), ("13-them-lich", Some(Tab::Today)), ("14-an-loi", Some(Tab::Music)),
 ];
 
 impl Demo {
@@ -824,7 +864,7 @@ impl Demo {
         (l.volume, l.output) = (0.62, "Loa máy tính".into());
         let ev = |d: i64, h: u32, m: u32, len: i64, title: &str, all_day: bool| {
             let start = (day + chrono::Duration::days(d)).and_hms_opt(h, m, 0).unwrap();
-            crate::core::ics::Event { title: title.into(), place: String::new(), start, end: start + chrono::Duration::minutes(len), all_day }
+            crate::core::ics::Event { title: title.into(), place: String::new(), start, end: start + chrono::Duration::minutes(len), all_day, link: String::new() }
         };
         l.events = std::sync::Arc::new(vec![ev(-6, 9, 0, 60, "Giao ban", false), ev(0, 0, 0, 1440, "Sinh nhật Mai", true), ev(0, 19, 30, 60, "Học tiếng Nhật", false), ev(1, 9, 0, 60, "Giao ban", false), ev(2, 14, 0, 60, "Khám răng", false)]);
         l.power = Some(Power { percent: 78, plugged: true });
@@ -887,6 +927,12 @@ impl App {
             l.media = Some(Media { title: "Tên bài hát mẫu".into(), artist: "Nghệ sĩ mẫu".into(), app: "Demo".into(), playing: true, dur: 0.0 });
             l.counted = true;
             l.versions = vec![l.lyrics.clone(); 3];
+        }
+        if d.step >= 12 {
+            let mut l = self.hub.lock();
+            l.google.get_or_insert_with(|| std::sync::Arc::new(Account::new(Default::default(), String::new(), String::new(), String::new())));
+            self.task_in = "mai 9h-10h30 họp nhóm".into();
+            self.set.show_lyrics = d.step == 12;
         }
         if !d.asked && now - d.at.unwrap() > 0.8 {
             d.asked = true;

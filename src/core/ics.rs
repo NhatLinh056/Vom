@@ -9,6 +9,8 @@ pub struct Event {
     pub start: NaiveDateTime,
     pub end: NaiveDateTime,
     pub all_day: bool,
+    /// Its page on the web, if the source gave one.
+    pub link: String,
 }
 
 impl Event {
@@ -88,7 +90,7 @@ pub fn parse(text: &str, from: NaiveDateTime, to: NaiveDateTime, local: impl Fn(
                 _ => a + span,
             };
             if a < to && b.max(a + Duration::seconds(1)) > from {
-                out.push(Event { title: if r.title.is_empty() { "(Không tên)".into() } else { r.title.clone() }, place: r.place.clone(), start: a, end: b, all_day });
+                out.push(Event { title: if r.title.is_empty() { "(Không tên)".into() } else { r.title.clone() }, place: r.place.clone(), start: a, end: b, all_day, link: String::new() });
             }
         }
     }
@@ -273,7 +275,7 @@ mod tests {
     }
     #[test]
     fn spans_and_junk() {
-        let e = Event { title: "".into(), place: "".into(), start: at("2027-01-01 00:00"), end: at("2027-01-03 00:00"), all_day: true };
+        let e = Event { title: "".into(), place: "".into(), start: at("2027-01-01 00:00"), end: at("2027-01-03 00:00"), all_day: true, link: String::new() };
         assert!(e.on(at("2027-01-02 00:00").date()) && !e.on(at("2027-01-03 00:00").date()));
         assert!(parse("<html>login</html>", at("2027-01-01 00:00"), at("2027-01-02 00:00"), |t| t.naive_utc()).is_none());
         assert!(list("BEGIN:VEVENT\nDTSTART:rác\nRRULE:gì đó\nEND:VEVENT\nBEGIN:VEVENT\nDURATION:P99999999999999999999D", "2027-01-01 00:00", "2027-02-01 00:00").is_empty());

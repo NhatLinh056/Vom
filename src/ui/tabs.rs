@@ -1,5 +1,5 @@
 use super::{icon_of, name_of, style::*, App};
-use crate::{core::{lrc, lunar, task_text, timer::{Mode, Timer}}, live::{MediaCmd, Toast}, net, platform, store::{self, PetWhen, Tab, Task}};
+use crate::{core::{lrc, lunar, task_text, timer::{Mode, Timer}}, google, live::{MediaCmd, Toast}, net, platform, store::{self, PetWhen, Tab, Task}};
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, Key, Layout, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2};
 use std::path::PathBuf;
@@ -234,7 +234,7 @@ impl App {
                     }
                     note(ui, &mmss(m.dur));
                 });
-            } else if m.is_some() {
+            } else if m.is_some() && self.set.show_lyrics {
                 self.lyric_tools(ui);
             }
             ui.horizontal(|ui| {
@@ -244,8 +244,13 @@ impl App {
                 if icon_button(ui, if muted { Icon::Mute } else { Icon::Speaker }, 22.0, if muted { "Bật tiếng" } else { "Tắt tiếng" }, false).clicked() {
                     platform::toggle_mute();
                 }
-                if let (Some(v), _) = drag_bar(ui, 76.0, if muted { 0.0 } else { vol }, GOLD) {
+                if let (Some(v), _) = drag_bar(ui, 50.0, if muted { 0.0 } else { vol }, GOLD) {
                     platform::set_volume(v);
+                }
+                let on = self.set.show_lyrics;
+                if icon_button(ui, Icon::Lines, 22.0, if on { "Ẩn lời bài hát" } else { "Hiện lời bài hát" }, on).clicked() {
+                    self.set.show_lyrics = !on;
+                    self.set_dirty = true;
                 }
             }).response.on_hover_text(&out);
         });
@@ -272,6 +277,9 @@ impl App {
     }
 
     fn lyrics(&mut self, ui: &mut Ui, pos: f64, accent: Color32) {
+        if !self.set.show_lyrics {
+            return note(ui, "Lời đang ẩn.");
+        }
         let mut l = self.hub.lock();
         if l.media.is_none() {
             return;
@@ -336,13 +344,39 @@ impl App {
         let today = Local::now().date_naive();
         let day = self.day.unwrap_or(today);
         let events = self.hub.lock().events.clone();
-        let r = input(ui, &mut self.task_in, "Thêm việc: mai 9h nộp bài", 184.0);
-        if entered(ui, &r) && !self.task_in.trim().is_empty() {
-            let (title, due) = task_text::parse(&self.task_in, Local::now().naive_local());
-            self.data.tasks.push(Task { title, due, done: false, reminded: false });
-            self.task_in.clear();
-            self.touch(now);
+        let (signed, adding) = { let l = self.hub.lock(); (l.google.is_some(), l.adding) };
+        let wall = Local::now().naive_local();
+        let typed = task_text::parse(&self.task_in, wall, self.day);
+        // Without a time there is nothing to put in a calendar, so it stays a task.
+        let event = typed.start.filter(|_| signed && self.to_google).map(|s| (s, typed.end.unwrap_or(s + chrono::Duration::hours(1))));
+        let r = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let hint = if signed && self.to_google { "Thêm lịch: mai 9h họp" } else { "Thêm việc: mai 9h nộp bài" };
+            let r = input(ui, &mut self.task_in, hint, if signed { 156.0 } else { 184.0 });
+            if signed && icon_button(ui, Icon::Calendar, 24.0, if self.to_google { "Đang gửi lên Google Calendar. Bấm để chỉ lưu thành việc" } else { "Đang lưu thành việc. Bấm để gửi lên Google Calendar" }, self.to_google).clicked() {
+                self.to_google ^= true;
+            }
+            r
+        }).inner;
+        if entered(ui, &r) && !self.task_in.trim().is_empty() && !adding {
+            match event {
+                Some((s, e)) => self.hub.google_add(std::mem::take(&mut self.task_in), typed.title.clone(), s, e),
+                None => {
+                    self.data.tasks.push(Task { title: typed.title.clone(), due: typed.start, done: false, reminded: false });
+                    self.task_in.clear();
+                    self.touch(now);
+                }
+            }
             r.request_focus();
+        }
+        if adding {
+            note(ui, "Đang gửi lên Google…");
+        } else if let (Some((s, e)), false) = (event, self.task_in.trim().is_empty()) {
+            // Says what Enter will do before anything leaves the machine.
+            let day = match (s.date() - today).num_days() { 0 => "hôm nay".into(), 1 => "mai".into(), _ => format!("{} {}", net::weekday(s.date()), s.format("%d/%m")) };
+            row(ui, &format!("Enter: lên Google {day}, {} đến {}", s.format("%H:%M"), e.format("%H:%M")), plain(11.0), GREEN);
+        } else if signed && self.to_google && !self.task_in.trim().is_empty() {
+            note(ui, "Chưa có giờ nên sẽ lưu thành việc.");
         }
         ui.add_space(2.0);
         // Another day picked in the calendar shows only what falls on it.
@@ -359,12 +393,15 @@ impl App {
             }
             for e in found {
                 let over = e.end <= Local::now().naive_local();
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, 20.0), Sense::hover());
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, 20.0), if e.link.is_empty() { Sense::hover() } else { Sense::click() });
                 ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(3.0, 3.0), vec2(3.0, 14.0)), 2, if over { RAISED } else { GREEN });
                 let w = line(ui, r.right_center() - vec2(26.0, 0.0), Align2::RIGHT_CENTER, &if e.all_day { "cả ngày".into() } else { e.start.format("%H:%M").to_string() }, plain(11.0), if over { DIM } else { GREEN }, 60.0);
                 line(ui, r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, &e.title, plain(12.5), if over { DIM } else { SHELL }, r.width() - w - 48.0);
                 let when = if e.all_day { "Cả ngày".to_string() } else { format!("{} đến {}", e.start.format("%H:%M"), e.end.format("%H:%M")) };
-                resp.on_hover_text(format!("{}\n{when}{}", e.title, if e.place.is_empty() { String::new() } else { format!("\n{}", e.place) }));
+                let resp = resp.on_hover_text(format!("{}\n{when}{}{}", e.title, if e.place.is_empty() { String::new() } else { format!("\n{}", e.place) }, if e.link.is_empty() { "" } else { "\nBấm để mở trên Google" }));
+                if resp.clicked() && e.link.starts_with("https://") {
+                    let _ = open::that_detached(&e.link);
+                }
             }
             for i in order {
                 let t = &self.data.tasks[i];
@@ -573,12 +610,82 @@ impl App {
         }
     }
 
-    fn calendar_setting(&mut self, ui: &mut Ui, now: f64) -> bool {
+    /// Keeps the client ID and secret found in pasted text or Google's file. True if there was anything.
+    pub fn take_client(&mut self, text: &str) -> bool {
+        let (id, secret) = google::client(text);
+        let any = id.is_some() || secret.is_some();
+        self.client_note = if any { String::new() } else { "Chưa đúng. Client ID kết thúc bằng .apps.googleusercontent.com".into() };
+        if let Some(id) = id {
+            self.set.google_id = id;
+        }
+        if let Some(s) = secret {
+            self.set.google_secret_sealed = store::seal_key(&s);
+        }
+        any
+    }
+
+    /// Signing in to Google: first the person's own client ID and secret, then the browser.
+    fn google_setting(&mut self, ui: &mut Ui) -> bool {
         let mut dirty = false;
-        let n = self.set.calendars.len();
+        let (on, waiting, cals, mut say) = { let l = self.hub.lock(); (l.google.is_some(), l.google_waiting, l.google_cals, l.google_err.clone()) };
+        let (has_id, has_secret) = (!self.set.google_id.is_empty(), !self.set.google_secret_sealed.is_empty());
+        let mut bad = !say.is_empty();
         ui.horizontal(|ui| {
-            head(ui, "Lịch Google");
-            let r = ui.add(TextEdit::singleline(&mut self.cal_in).password(true).hint_text(RichText::new(if n == 0 { "Dán link iCal bí mật rồi Enter" } else { "Dán thêm link khác" }).color(DIM)).desired_width(178.0).margin(vec2(8.0, 3.0)));
+            head(ui, "Google Calendar");
+            if on {
+                if ui.button("Đăng xuất").clicked() {
+                    self.hub.google_stop();
+                    self.set.google_token_sealed.clear();
+                    dirty = true;
+                }
+            } else if waiting {
+                note(ui, "Đang chờ trình duyệt…");
+                if ui.button("Hủy").clicked() {
+                    self.hub.google_stop();
+                }
+            } else if has_id && has_secret {
+                if ui.add(egui::Button::new(RichText::new("Đăng nhập Google").color(BLACK)).fill(GOLD)).clicked() {
+                    self.hub.google_sign_in(self.set.google_id.clone(), store::open_key(&self.set.google_secret_sealed).unwrap_or_default());
+                }
+                if icon_button(ui, Icon::Cross, 20.0, "Xóa Client ID và secret", false).clicked() {
+                    self.set.google_id.clear();
+                    self.set.google_secret_sealed.clear();
+                    dirty = true;
+                }
+            } else {
+                let r = ui.add(TextEdit::singleline(&mut self.client_in).password(has_id).hint_text(RichText::new(if has_id { "Giờ dán Client secret" } else { "Dán Client ID rồi Enter" }).color(DIM)).desired_width(160.0).margin(vec2(8.0, 3.0)));
+                if r.lost_focus() && !self.client_in.trim().is_empty() {
+                    let typed = std::mem::take(&mut self.client_in);
+                    dirty |= self.take_client(&typed);
+                }
+                if ui.button("Tạo").on_hover_text("Mở Google Cloud trong trình duyệt").clicked() {
+                    let _ = open::that_detached(google::CONSOLE);
+                }
+            }
+        });
+        if !self.client_note.is_empty() {
+            (say, bad) = (self.client_note.clone(), true);
+        } else if say.is_empty() {
+            say = if on { format!("Đã nối {cals} lịch, cập nhật 5 giây một lần. Thêm sự kiện ở tab Hôm nay.") } else { if has_id && has_secret { "Bấm đăng nhập, rồi cho phép trong trình duyệt." } else { "Bấm Tạo, tải file JSON về rồi kéo file đó vào đây." }.into() };
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&say).font(plain(11.0)).color(if bad { RED } else { DIM }));
+            if say == google::NOT_ENABLED && ui.button("Bật").clicked() {
+                let _ = open::that_detached(google::ENABLE);
+            }
+        });
+        dirty
+    }
+
+    fn calendar_setting(&mut self, ui: &mut Ui, now: f64) -> bool {
+        let mut dirty = self.google_setting(ui);
+        let n = self.set.calendars.len();
+        if n == 0 && !self.set.google_token_sealed.is_empty() {
+            return dirty;
+        }
+        ui.horizontal(|ui| {
+            head(ui, "Hoặc link lịch");
+            let r = ui.add(TextEdit::singleline(&mut self.cal_in).password(true).hint_text(RichText::new(if n == 0 { "Dán link iCal bí mật rồi Enter" } else { "Dán thêm link khác" }).color(DIM)).desired_width(160.0).margin(vec2(8.0, 3.0)));
             if r.lost_focus() && !self.cal_in.trim().is_empty() {
                 match net::calendar_link(&self.cal_in) {
                     Ok(u) => {
@@ -616,7 +723,7 @@ impl App {
         } else if n > 0 {
             (format!("Đã nối {n} lịch, {} sự kiện sắp tới. Tự cập nhật mỗi phút.", l.events.iter().filter(|e| e.end > Local::now().naive_local()).count()), false)
         } else {
-            ("Chọn tên lịch, mục Tích hợp lịch, chép \"Địa chỉ bí mật ở định dạng iCal\".".into(), false)
+            ("Không cần đăng nhập, nhưng chỉ xem được và chậm hơn.".into(), false)
         };
         ui.label(RichText::new(text).font(plain(11.0)).color(if bad { RED } else { DIM }));
         dirty
