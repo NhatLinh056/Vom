@@ -46,4 +46,4 @@ Từ Linux: `apt install mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, 
 
 Dữ liệu nằm ở `%APPDATA%\Vom`. Link lịch và đăng nhập Google được Windows mã hóa theo tài khoản.
 
-App chỉ gọi ra ngoài tới: LRCLIB (tên bài và nghệ sĩ, tắt được), Open-Meteo (thành phố đã nhập) link lịch đã dán, và Google (khi đã đăng nhập).
+App chỉ gọi ra ngoài tới: LRCLIB (tên bài và nghệ sĩ, tắt được), Open-Meteo (thành phố đã nhập), link lịch đã dán, và Google (khi đã đăng nhập).
