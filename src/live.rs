@@ -11,6 +11,11 @@ pub struct Media {
     pub dur: f64,
 }
 
+pub enum AudioCmd {
+    Volume(f32),
+    FlipMute,
+}
+
 pub enum MediaCmd {
     Toggle,
     Next,
@@ -51,6 +56,12 @@ pub struct Live {
     pub plain_lyrics: String,
     pub lyrics_loading: bool,
     pub volume: f32,
+    /// False until the current output has said how loud it is, so finding out isn't shown as a change.
+    pub volume_known: bool,
+    pub brightness: Option<f32>,
+    quick_brightness: bool,
+    /// Where the person just moved the song to, until the player catches up.
+    pub sought: Option<(f64, Instant)>,
     pub muted: bool,
     pub output: String,
     pub power: Option<Power>,
@@ -117,6 +128,45 @@ impl Live {
     pub fn calendar_every(&self) -> f64 {
         if !self.events_err.is_empty() || self.feeds.iter().map(|f| f.size).sum::<usize>() > 2 << 20 { 300.0 } else { 58.0 }
     }
+    /// The volume as Windows gives it. `ours` when it is only the echo of a change made in the notch.
+    pub fn heard_volume(&mut self, level: f32, muted: bool, ours: bool) -> bool {
+        let new = (self.volume - level).abs() > 0.004 || self.muted != muted;
+        if new && self.volume_known && !ours {
+            self.toast(Toast::Volume { level, muted });
+        }
+        let first = !self.volume_known;
+        (self.volume, self.muted, self.volume_known) = (level, muted, true);
+        new || first
+    }
+    /// Two parts of Windows report brightness. Once the quick one has proved it works here, the slow one
+    /// is ignored: its late news would pull the bar backwards.
+    pub fn seen_brightness(&mut self, b: f32, quick: bool) -> bool {
+        if !quick && self.quick_brightness {
+            return false;
+        }
+        let new = self.brightness.is_some_and(|old| (old - b).abs() > 0.011);
+        if new {
+            self.quick_brightness |= quick;
+            self.toast(Toast::Brightness(b));
+        }
+        if new || self.brightness.is_none() {
+            self.brightness = Some(b);
+        }
+        new
+    }
+    pub fn seek_to(&mut self, t: f64) {
+        (self.pos, self.pos_at, self.sought) = (t, Some(Instant::now()), Some((t, Instant::now())));
+    }
+    /// Players keep reporting the old place for a moment after a seek. Showing it would throw the bar back.
+    pub fn settle(&mut self, told: f64) -> f64 {
+        let Some((t, at)) = self.sought else { return told };
+        let run = if self.media.as_ref().is_some_and(|m| m.playing) { at.elapsed().as_secs_f64() } else { 0.0 };
+        if at.elapsed() < Duration::from_millis(1800) && (told - t - run).abs() > 1.5 {
+            return t + run;
+        }
+        self.sought = None;
+        told
+    }
     pub fn toast(&mut self, t: Toast) {
         // A volume drag sends dozens: only the latest matters.
         let same = |a: &Toast| std::mem::discriminant(a) == std::mem::discriminant(&t) && matches!(t, Toast::Volume { .. } | Toast::Brightness(_));
@@ -130,12 +180,14 @@ pub struct Hub {
     live: Arc<Mutex<Live>>,
     pub ctx: egui::Context,
     pub media_tx: mpsc::Sender<MediaCmd>,
+    pub audio_tx: mpsc::Sender<AudioCmd>,
 }
 
 impl Hub {
-    pub fn new(ctx: egui::Context) -> (Self, mpsc::Receiver<MediaCmd>) {
+    pub fn new(ctx: egui::Context) -> (Self, (mpsc::Receiver<MediaCmd>, mpsc::Receiver<AudioCmd>)) {
         let (media_tx, rx) = mpsc::channel();
-        (Self { live: Default::default(), ctx, media_tx }, rx)
+        let (audio_tx, audio) = mpsc::channel();
+        (Self { live: Default::default(), ctx, media_tx, audio_tx }, (rx, audio))
     }
     pub fn lock(&self) -> MutexGuard<'_, Live> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
@@ -151,14 +203,15 @@ impl Hub {
         std::thread::spawn(move || f(h));
     }
 
-    pub fn start(&self, rx: mpsc::Receiver<MediaCmd>) {
-        platform::start(self, rx);
+    pub fn start(&self, rx: (mpsc::Receiver<MediaCmd>, mpsc::Receiver<AudioCmd>)) {
+        platform::start(self, rx.0, rx.1);
     }
 
     pub fn song_changed(&self) {
         let (id, m) = {
             let mut l = self.lock();
             l.song += 1;
+            l.sought = None;
             l.lyrics.clear();
             l.versions.clear();
             (l.version, l.nudge) = (0, 0.0);
@@ -355,6 +408,33 @@ mod tests {
         l = Live { events_err: "lỗi".into(), ..Default::default() };
         assert_eq!(l.calendar_every(), 300.0);
         assert!(digest(&("a", 1)) == digest(&("a", 1)) && digest(&("a", 1)) != digest(&("b", 1)));
+    }
+    #[test]
+    fn volume_echoes() {
+        let mut l = Live::default();
+        assert!(l.heard_volume(0.4, false, false) && l.toasts.is_empty(), "the first reading is not a change");
+        assert!(l.heard_volume(0.5, false, true) && l.toasts.is_empty(), "our own change needs no popup");
+        assert!(!l.heard_volume(0.5, false, false), "the same again is nothing");
+        assert!(l.heard_volume(0.6, false, false) && l.heard_volume(0.6, true, false));
+        assert_eq!(l.toasts, [Toast::Volume { level: 0.6, muted: true }]);
+    }
+    #[test]
+    fn brightness_from_two_sources() {
+        let mut l = Live::default();
+        assert!(!l.seen_brightness(0.5, true) && l.seen_brightness(0.6, false), "the slow one alone is enough");
+        assert!(!l.seen_brightness(0.6, true) && l.seen_brightness(0.7, true) && l.seen_brightness(0.8, true));
+        assert!(!l.seen_brightness(0.7, false), "late news");
+        assert_eq!(l.toasts, [Toast::Brightness(0.8)]);
+    }
+    #[test]
+    fn a_seek_holds() {
+        let mut l = Live::default();
+        l.seek_to(90.0);
+        assert!((l.settle(12.0) - 90.0).abs() < 0.2, "the player still says the old place");
+        assert_eq!(l.settle(90.4), 90.4);
+        assert_eq!(l.settle(12.0), 12.0, "once caught up, it is believed again");
+        l.sought = Some((90.0, Instant::now() - Duration::from_secs(3)));
+        assert_eq!(l.settle(12.0), 12.0, "a player that refused the seek wins in the end");
     }
     #[test]
     fn volume_toasts_collapse() {

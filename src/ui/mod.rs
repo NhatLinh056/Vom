@@ -70,6 +70,10 @@ pub struct App {
     task_in: String,
     month: i32,
     seek: Option<f32>,
+    /// Volume last asked for from the bar, and when.
+    loud: Option<(f32, f64)>,
+    /// Settings changed; written once they have been still for a moment.
+    save_at: Option<f64>,
     /// Lines the person has scrolled the lyrics by, and when.
     peek: (f32, f64),
     pet: Pet,
@@ -129,6 +133,8 @@ impl App {
             task_in: String::new(),
             month: 0,
             seek: None,
+            loud: None,
+            save_at: None,
             peek: (0.0, -9.0),
             pet: Pet::default(),
             pet_held: false,
@@ -204,7 +210,7 @@ impl App {
             return;
         }
         let a = self.data_dirty.take().map_or(Ok(()), |_| store::save("data.json", &self.data));
-        let b = if std::mem::take(&mut self.set_dirty) { store::save("settings.json", &self.set) } else { Ok(()) };
+        let b = if std::mem::take(&mut self.set_dirty) | self.save_at.take().is_some() { store::save("settings.json", &self.set) } else { Ok(()) };
         let bad = a.is_err() || b.is_err();
         if bad && !self.save_failed {
             self.hub.lock().toast(Toast::Alarm { title: "Không lưu được dữ liệu".into(), detail: store::dir().display().to_string() });
@@ -290,14 +296,18 @@ impl App {
                 self.hub.lock().toast(Toast::Alarm { title: e.title.clone(), detail: format!("{} lúc {}, còn {mins} phút", if e.place.is_empty() { "Bắt đầu" } else { &e.place }, e.start.format("%H:%M")) });
             }
         }
-        if self.set_dirty || self.data_dirty.is_some_and(|t| now - t > 1.0) {
+        if std::mem::take(&mut self.set_dirty) {
+            self.save_at = Some(now + 0.5);
+        }
+        if self.save_at.is_some_and(|t| now >= t) || self.data_dirty.is_some_and(|t| now - t > 1.0) {
             self.flush();
         }
         if self.toast.as_ref().is_some_and(|t| now >= t.1) {
             self.toast = None;
         }
         let mut l = self.hub.lock();
-        let live = self.toast.as_ref().is_some_and(|t| matches!(t.0, Toast::Volume { .. } | Toast::Brightness(_)));
+        // Someone turning a knob is looking for it now, so only an alarm may stand in the way.
+        let live = self.toast.as_ref().is_some_and(|t| !matches!(t.0, Toast::Alarm { .. }));
         let newer = matches!(l.toasts.front(), Some(Toast::Volume { .. } | Toast::Brightness(_)));
         if self.toast.is_none() || (live && newer) {
             while let Some(t) = l.toasts.pop_front() {
@@ -433,12 +443,14 @@ impl App {
             match t {
                 Toast::Volume { level, muted } => {
                     icon(&p, Pos2::new(inner.left() + 6.0, r.center().y), 7.0, if *muted { Icon::Mute } else { Icon::Speaker }, SHELL);
-                    bar(ui, Rect::from_min_max(Pos2::new(inner.left() + 24.0, r.center().y - 3.0), Pos2::new(inner.right() - 40.0, r.center().y + 3.0)), if *muted { 0.0 } else { *level }, GOLD);
+                    let v = glide(ui.ctx(), egui::Id::new("loud"), if *muted { 0.0 } else { *level }, 24.0);
+                    bar(ui, Rect::from_min_max(Pos2::new(inner.left() + 24.0, r.center().y - 3.0), Pos2::new(inner.right() - 40.0, r.center().y + 3.0)), v, GOLD);
                     line(ui, inner.right_center(), Align2::RIGHT_CENTER, &if *muted { "Tắt".into() } else { format!("{:.0}%", level * 100.0) }, strong(13.0), SHELL, 44.0);
                 }
                 Toast::Brightness(b) => {
                     let used = line(ui, inner.left_center(), Align2::LEFT_CENTER, "Độ sáng", plain(13.0), DIM, 80.0);
-                    bar(ui, Rect::from_min_max(Pos2::new(inner.left() + used + 12.0, r.center().y - 3.0), Pos2::new(inner.right() - 40.0, r.center().y + 3.0)), *b, GOLD);
+                    let v = glide(ui.ctx(), egui::Id::new("bright"), *b, 24.0);
+                    bar(ui, Rect::from_min_max(Pos2::new(inner.left() + used + 12.0, r.center().y - 3.0), Pos2::new(inner.right() - 40.0, r.center().y + 3.0)), v, GOLD);
                     line(ui, inner.right_center(), Align2::RIGHT_CENTER, &format!("{:.0}%", b * 100.0), strong(13.0), SHELL, 44.0);
                 }
                 Toast::Info { title, detail } | Toast::Alarm { title, detail } => {
@@ -815,6 +827,9 @@ impl App {
         }
         if self.pet.out > 0.0 && !hidden {
             wait = wait.min(if !self.open && self.pet.resting() && now - self.pet_seen > 14.0 { 0.07 } else { 0.0 });
+        }
+        if let Some(t) = self.save_at {
+            wait = wait.min((t - now).max(0.02));
         }
         if let Some(t) = self.greet_at {
             wait = wait.min((t - now).max(0.1));

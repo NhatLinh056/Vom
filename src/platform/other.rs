@@ -1,4 +1,4 @@
-use crate::live::{Hub, MediaCmd};
+use crate::live::{AudioCmd, Hub, MediaCmd};
 use std::{path::{Path, PathBuf}, sync::mpsc};
 
 pub struct Window;
@@ -10,9 +10,7 @@ impl Window {
     pub fn drag_out(&self, _: &eframe::Frame, _: &Path) -> bool { false }
 }
 pub fn single_instance() -> bool { true }
-pub fn start(_: &Hub, _: mpsc::Receiver<MediaCmd>) {}
-pub fn set_volume(_: f32) {}
-pub fn toggle_mute() {}
+pub fn start(_: &Hub, _: mpsc::Receiver<MediaCmd>, _: mpsc::Receiver<AudioCmd>) {}
 pub fn set_autostart(_: bool) -> bool { true }
 pub fn beep() {}
 pub fn protect(b: &[u8]) -> Option<Vec<u8>> { Some(b.to_vec()) }

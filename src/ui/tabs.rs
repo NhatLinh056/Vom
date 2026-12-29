@@ -1,5 +1,5 @@
 use super::{icon_of, name_of, style::*, App};
-use crate::{core::{lrc, lunar, task_text, timer::{Mode, Timer}}, google, live::{MediaCmd, Toast}, net, platform, store::{self, PetWhen, Tab, Task}};
+use crate::{core::{lrc, lunar, task_text, timer::{Mode, Timer}}, google, live::{AudioCmd, MediaCmd, Toast}, net, platform, store::{self, PetWhen, Tab, Task}};
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, Key, Layout, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2};
 use std::path::PathBuf;
@@ -224,13 +224,12 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     note(ui, &mmss(v as f64 * m.dur));
-                    let (at, done) = drag_bar(ui, 134.0, v, accent);
+                    let (at, done) = drag_bar(ui, "seek", 134.0, v, accent);
                     self.seek = at.filter(|_| !done);
                     if done {
                         let t = at.unwrap_or(v) as f64 * m.dur;
                         let _ = self.hub.media_tx.send(MediaCmd::Seek(t));
-                        let mut l = self.hub.lock();
-                        (l.pos, l.pos_at) = (t, Some(std::time::Instant::now()));
+                        self.hub.lock().seek_to(t);
                     }
                     note(ui, &mmss(m.dur));
                 });
@@ -242,10 +241,16 @@ impl App {
                 self.controls(ui, m.as_ref().is_some_and(|m| m.playing));
                 ui.add_space(8.0);
                 if icon_button(ui, if muted { Icon::Mute } else { Icon::Speaker }, 22.0, if muted { "Bật tiếng" } else { "Tắt tiếng" }, false).clicked() {
-                    platform::toggle_mute();
+                    let _ = self.hub.audio_tx.send(AudioCmd::FlipMute);
                 }
-                if let (Some(v), _) = drag_bar(ui, 50.0, if muted { 0.0 } else { vol }, GOLD) {
-                    platform::set_volume(v);
+                // Between letting go and Windows agreeing, keep showing what was asked for.
+                let now = ui.input(|i| i.time);
+                let want = self.loud.filter(|w| now - w.1 < 0.6 && (muted || (w.0 - vol).abs() > 0.006)).map(|w| w.0);
+                if let (Some(v), _) = drag_bar(ui, "volume", 50.0, want.unwrap_or(if muted { 0.0 } else { vol }), GOLD) {
+                    if self.loud.is_none_or(|w| w.0 != v || now - w.1 > 0.6) {
+                        let _ = self.hub.audio_tx.send(AudioCmd::Volume(v));
+                    }
+                    self.loud = Some((v, now));
                 }
                 let on = self.set.show_lyrics;
                 if icon_button(ui, Icon::Lines, 22.0, if on { "Ẩn lời bài hát" } else { "Hiện lời bài hát" }, on).clicked() {
@@ -800,7 +805,7 @@ impl App {
                 let mut num = |ui: &mut Ui, label: &str, v: &mut u32, range: std::ops::RangeInclusive<u32>, unit: &str| {
                     ui.horizontal(|ui| {
                         ui.label(label);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| dirty |= ui.add(egui::DragValue::new(v).range(range).suffix(unit)).changed());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| dirty |= ui.add(egui::DragValue::new(v).speed(((range.end() - range.start()) as f64 / 260.0).clamp(0.06, 1.0)).range(range).suffix(unit)).changed());
                     });
                 };
                 num(ui, "Phiên tập trung", &mut s.focus_min, 1..=180, " phút");

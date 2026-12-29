@@ -189,15 +189,41 @@ pub fn bar(ui: &Ui, r: Rect, v: f32, color: Color32) {
     let rad = CornerRadius::same((r.height() / 2.0) as u8);
     ui.painter().rect_filled(r, rad, RAISED);
     let w = (r.width() * v.clamp(0.0, 1.0)).max(if v > 0.0 { r.height() } else { 0.0 });
-    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(w, r.height())), rad, color);
+    // Not snapped to whole pixels, or a slow bar would tick along instead of flowing.
+    let fill = egui::epaint::RectShape::filled(Rect::from_min_size(r.min, vec2(w, r.height())), rad, color);
+    ui.painter().add(fill.with_round_to_pixels(false));
+}
+
+/// Follows `to` instead of jumping: `rate` 20 covers most of the way in a tenth of a second. Settles exactly.
+pub fn glide(ctx: &Context, id: egui::Id, to: f32, rate: f32) -> f32 {
+    let dt = ctx.input(|i| i.stable_dt).min(0.034);
+    let at = ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or(to);
+    let next = chase(at, to, rate, dt);
+    ctx.data_mut(|d| d.insert_temp(id, next));
+    if next != to {
+        ctx.request_repaint();
+    }
+    next
+}
+
+fn chase(at: f32, to: f32, rate: f32, dt: f32) -> f32 {
+    if (to - at).abs() < 0.0008 { to } else { to + (at - to) * (-rate * dt).exp() }
 }
 
 /// A bar you can press or drag. Returns the new value while it is being moved, and whether it was let go.
-pub fn drag_bar(ui: &mut Ui, w: f32, v: f32, color: Color32) -> (Option<f32>, bool) {
+pub fn drag_bar(ui: &mut Ui, name: &str, w: f32, v: f32, color: Color32) -> (Option<f32>, bool) {
     let (r, resp) = ui.allocate_exact_size(vec2(w, 18.0), Sense::click_and_drag());
-    let track = Rect::from_center_size(r.center(), vec2(w, if resp.hovered() || resp.dragged() { 7.0 } else { 5.0 }));
+    let id = ui.id().with(name);
     let at = resp.interact_pointer_pos().map(|p| ((p.x - r.left()) / r.width()).clamp(0.0, 1.0));
-    bar(ui, track, at.unwrap_or(v), color);
+    let big = ui.ctx().animate_bool_with_time_and_easing(id.with("big"), resp.hovered() || at.is_some(), 0.14, ease);
+    // Under the finger it keeps up within a frame or two; left alone it eases to wherever it should be.
+    let v = glide(ui.ctx(), id.with("at"), at.unwrap_or(v).clamp(0.0, 1.0), if at.is_some() { 70.0 } else { 18.0 });
+    let track = Rect::from_center_size(r.center(), vec2(w, 4.0 + 2.5 * big));
+    bar(ui, track, v, color);
+    if big > 0.0 {
+        let c = Pos2::new((track.left() + w * v).clamp(track.left() + 3.0, track.right() - 3.0), track.center().y);
+        ui.painter().circle_filled(c, 5.5 * big, SHELL);
+    }
     (at, resp.drag_stopped() || resp.clicked())
 }
 
@@ -331,4 +357,21 @@ pub fn accent(img: &egui::ColorImage) -> Color32 {
 /// Fast start, soft landing.
 pub fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn chasing_is_smooth_at_any_frame_rate() {
+        for fps in [30.0f32, 60.0, 144.0] {
+            let (mut at, mut last, mut n) = (0.2f32, 1.0f32, 0);
+            while at != 0.8 {
+                let next = chase(at, 0.8, 18.0, 1.0 / fps);
+                assert!(next > at && next <= 0.8 && next - at <= last + 0.0008, "never back, never past, never speeding up");
+                (last, at, n) = (next - at, next, n + 1);
+            }
+            assert!((n as f32 / fps) < 0.45, "{fps} {n}");
+        }
+    }
 }

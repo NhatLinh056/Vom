@@ -1,18 +1,18 @@
 use crate::core::clock::{Clock, Report};
-use crate::live::{decode_art, Hub, Media, MediaCmd, Power, Toast};
+use crate::live::{decode_art, AudioCmd, Hub, Media, MediaCmd, Power, Toast};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{path::{Path, PathBuf}, sync::mpsc, thread::sleep, time::{Duration, Instant}};
 use windows::{
-    core::{w, PCWSTR, PWSTR},
+    core::{implement, w, GUID, PCWSTR, PWSTR},
     Media::{Control::{GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager, GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status}},
     Storage::Streams::DataReader,
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Foundation::*,
         Graphics::Gdi::*,
-        Media::Audio::{eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator},
+        Media::Audio::{eConsole, eRender, Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, IMMDeviceEnumerator, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA},
         Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
-        System::{Com::*, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::CF_HDROP, Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS}, Threading::{CreateMutexW, GetCurrentProcessId}},
+        System::{Com::{StructuredStorage::PROPVARIANT, *}, Variant::VT_LPWSTR, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::CF_HDROP, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, SystemServices::GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, Threading::{CreateMutexW, GetCurrentProcessId}},
         UI::{HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_OEM_3}, Shell::DROPFILES, WindowsAndMessaging::*},
     },
 };
@@ -39,7 +39,7 @@ impl Window {
 
     /// Centres the window on the top edge of the chosen screen, or parks it above the screen.
     pub fn place(&mut self, monitor: usize, size: egui::Vec2, hidden: bool) {
-        let mons = monitor_list();
+        let mons = screens();
         let Some(&(r, scale)) = mons.get(monitor).or(mons.first()) else { return };
         let (w, h) = ((size.x * scale).round() as i32, (size.y * scale).round() as i32);
         let x = r.left + (r.right - r.left - w) / 2;
@@ -93,6 +93,17 @@ impl Window {
     }
 }
 
+static SCREENS: std::sync::Mutex<Vec<(RECT, f32)>> = std::sync::Mutex::new(vec![]);
+
+/// The screens as last looked at. Asking Windows takes long enough to drop a frame, so `slow_loop` does it.
+fn screens() -> Vec<(RECT, f32)> {
+    let mut s = SCREENS.lock().unwrap_or_else(|e| e.into_inner());
+    if s.is_empty() {
+        *s = monitor_list();
+    }
+    s.clone()
+}
+
 fn monitor_list() -> Vec<(RECT, f32)> {
     unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> windows::core::BOOL {
         let out = &mut *(out.0 as *mut Vec<(RECT, f32, bool)>);
@@ -113,7 +124,7 @@ fn monitor_list() -> Vec<(RECT, f32)> {
 }
 
 pub fn monitors() -> usize {
-    monitor_list().len()
+    screens().len()
 }
 
 fn tray(hub: &Hub) -> Option<tray_icon::TrayIcon> {
@@ -143,7 +154,7 @@ pub fn single_instance() -> bool {
 
 // ---------- background watchers ----------
 
-pub fn start(hub: &Hub, rx: mpsc::Receiver<MediaCmd>) {
+pub fn start(hub: &Hub, rx: mpsc::Receiver<MediaCmd>, audio: mpsc::Receiver<AudioCmd>) {
     hub.go(move |h| {
         init_com();
         loop {
@@ -151,9 +162,10 @@ pub fn start(hub: &Hub, rx: mpsc::Receiver<MediaCmd>) {
             sleep(Duration::from_secs(3));
         }
     });
-    hub.go(audio_loop);
+    hub.go(move |h| audio_loop(h, audio));
     hub.go(slow_loop);
     hub.go(hotkey_loop);
+    watch_brightness(hub);
     hub.go(|h| {
         let _ = brightness_loop(&h);
     });
@@ -202,7 +214,8 @@ fn media_loop(h: &Hub, rx: &mpsc::Receiver<MediaCmd>) -> Res<()> {
             let changed = id(&old) != id(&new);
             l.counted = false;
             if let Some((m, r)) = &read {
-                (l.pos, l.counted) = clock.step(changed, m.playing, *r, start.elapsed().as_secs_f64());
+                let told = clock.step(changed, m.playing, *r, start.elapsed().as_secs_f64());
+                (l.pos, l.counted) = (if changed { told.0 } else { l.settle(told.0) }, told.1);
                 l.pos_at = Some(Instant::now());
             }
             if changed {
@@ -259,79 +272,131 @@ fn thumbnail(s: &Session) -> Res<Vec<u8>> {
     Ok(buf)
 }
 
-fn endpoint() -> Res<(IAudioEndpointVolume, String, String)> {
+/// Marks volume changes made from the notch, so their echo isn't mistaken for the volume keys.
+const OURS: GUID = GUID::from_u128(0x7d0c1f5e_36b4_4d0a_9a51_60c1d2a4e87b);
+
+/// Windows calls this the moment the volume changes, whoever changed it.
+#[implement(IAudioEndpointVolumeCallback)]
+struct Listener(Hub);
+
+impl IAudioEndpointVolumeCallback_Impl for Listener_Impl {
+    fn OnNotify(&self, n: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Res<()> {
+        if let Some(n) = unsafe { n.as_ref() } {
+            let (level, muted, ours) = (n.fMasterVolume, n.bMuted.as_bool(), n.guidEventContext == OURS);
+            if self.0.lock().heard_volume(level, muted, ours) {
+                self.0.ctx.request_repaint();
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Output {
+    id: String,
+    vol: IAudioEndpointVolume,
+    ear: IAudioEndpointVolumeCallback,
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.vol.UnregisterControlChangeNotify(&self.ear);
+        }
+    }
+}
+
+/// The text in a property, or nothing if it holds something else.
+fn text(p: &PROPVARIANT) -> String {
     unsafe {
-        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let v = &p.Anonymous.Anonymous;
+        if v.vt == VT_LPWSTR { v.Anonymous.pwszVal.to_string().unwrap_or_default() } else { String::new() }
+    }
+}
+
+/// Opens the default output if it isn't the one already open.
+fn output(en: &IMMDeviceEnumerator, h: &Hub, cur: Option<&Output>) -> Res<Option<(Output, String)>> {
+    unsafe {
         let dev = en.GetDefaultAudioEndpoint(eRender, eConsole)?;
         let raw = dev.GetId()?;
         let id = raw.to_string().unwrap_or_default();
         CoTaskMemFree(Some(raw.0 as _));
-        let name = dev.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?.to_string();
-        Ok((dev.Activate(CLSCTX_ALL, None)?, id, name))
+        if cur.is_some_and(|c| c.id == id) {
+            return Ok(None);
+        }
+        let name = text(&dev.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?);
+        let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None)?;
+        let ear: IAudioEndpointVolumeCallback = Listener(h.clone()).into();
+        let _ = vol.RegisterControlChangeNotify(&ear);
+        Ok(Some((Output { id, vol, ear }, name)))
     }
 }
 
-fn audio_loop(h: Hub) {
+/// Owns the volume. Everything slow about it happens here, never while the notch is drawing.
+fn audio_loop(h: Hub, rx: mpsc::Receiver<AudioCmd>) {
     init_com();
-    let mut cur: Option<(IAudioEndpointVolume, String, String)> = None;
-    let mut last: Option<(f32, bool)> = None;
-    let mut tick = 0u32;
-    loop {
-        if tick % 8 == 0 || cur.is_none() {
-            let new = endpoint().ok();
-            let id = |c: &Option<(IAudioEndpointVolume, String, String)>| c.as_ref().map(|c| c.1.clone());
-            if id(&new) != id(&cur) {
-                if let (Some(n), true) = (&new, tick > 0) {
-                    let name = n.2.clone();
-                    h.set(|l| l.toast(Toast::Info { title: "Đang phát ra".into(), detail: name }));
-                }
-                last = None;
-                h.lock().output = new.as_ref().map(|n| n.2.clone()).unwrap_or_default();
-            }
-            cur = new;
+    let en: IMMDeviceEnumerator = loop {
+        match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
+            Ok(e) => break e,
+            Err(_) => sleep(Duration::from_secs(5)),
         }
-        if let Some((v, ..)) = &cur {
-            let now = unsafe { v.GetMasterVolumeLevelScalar().and_then(|l| Ok((l, v.GetMute()?.as_bool()))) };
-            match now {
-                Ok(n) => {
-                    if last.is_some_and(|p| p.1 != n.1 || (p.0 - n.0).abs() > 0.004) {
-                        h.set(|l| l.toast(Toast::Volume { level: n.0, muted: n.1 }));
-                    }
-                    last = Some(n);
+    };
+    let mut cur: Option<Output> = None;
+    let (mut checked, mut sent): (Option<Instant>, Option<Instant>) = (None, None);
+    loop {
+        if checked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            match output(&en, &h, cur.as_ref()) {
+                Ok(Some((new, name))) => {
                     let mut l = h.lock();
-                    (l.volume, l.muted) = n;
+                    if checked.is_some() {
+                        l.toast(Toast::Info { title: "Đang phát ra".into(), detail: name.clone() });
+                    }
+                    (l.output, l.volume_known) = (name, false);
+                    drop(l);
+                    cur = Some(new);
+                    h.ctx.request_repaint();
                 }
+                Ok(None) => {}
                 Err(_) => cur = None,
             }
+            checked = Some(Instant::now());
+            // Windows says so when the volume changes; this look is for the start and for drivers that don't.
+            if let Some(c) = &cur {
+                if let Ok((level, muted)) = unsafe { c.vol.GetMasterVolumeLevelScalar().and_then(|l| Ok((l, c.vol.GetMute()?.as_bool()))) } {
+                    let ours = sent.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
+                    if h.lock().heard_volume(level, muted, ours) {
+                        h.ctx.request_repaint();
+                    }
+                }
+            }
         }
-        tick += 1;
-        sleep(Duration::from_millis(250));
-    }
-}
-
-pub fn set_volume(v: f32) {
-    init_com_once();
-    if let Ok((e, ..)) = endpoint() {
+        let (mut level, mut flips) = (None, 0);
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(first) => {
+                // A drag sends more than an output can follow; only where it is now matters.
+                for c in std::iter::once(first).chain(rx.try_iter()) {
+                    match c {
+                        AudioCmd::Volume(v) => level = Some(v),
+                        AudioCmd::FlipMute => flips += 1,
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(_) => continue,
+        }
+        let Some(c) = &cur else { continue };
+        sent = Some(Instant::now());
         unsafe {
-            let _ = e.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), std::ptr::null());
+            let muted = c.vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            if let Some(v) = level {
+                let _ = c.vol.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), &OURS);
+                if muted && v > 0.0 && flips == 0 {
+                    let _ = c.vol.SetMute(false, &OURS);
+                }
+            }
+            if flips % 2 == 1 {
+                let _ = c.vol.SetMute(!muted, &OURS);
+            }
         }
-    }
-}
-
-pub fn toggle_mute() {
-    init_com_once();
-    if let Ok((e, ..)) = endpoint() {
-        unsafe {
-            let m = e.GetMute().map(|b| b.as_bool()).unwrap_or(false);
-            let _ = e.SetMute(!m, std::ptr::null());
-        }
-    }
-}
-
-/// The UI thread already runs COM its own way; asking again is harmless.
-fn init_com_once() {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 }
 
@@ -341,6 +406,10 @@ fn slow_loop(h: Hub) {
     let mut tick = 0u32;
     loop {
         let full = fullscreen();
+        let now = monitor_list();
+        if !now.is_empty() {
+            *SCREENS.lock().unwrap_or_else(|e| e.into_inner()) = now;
+        }
         let mut wake = false;
         if tick % 4 == 0 {
             let (mic, cam) = (in_use("microphone"), in_use("webcam"));
@@ -420,6 +489,29 @@ fn in_use(kind: &str) -> Vec<String> {
     v
 }
 
+/// Power management hears of brightness sooner than the monitor's own event below, but not on every machine.
+fn watch_brightness(hub: &Hub) {
+    unsafe extern "system" fn told(hub: *const core::ffi::c_void, kind: u32, data: *const core::ffi::c_void) -> u32 {
+        if kind == PBT_POWERSETTINGCHANGE && !hub.is_null() && !data.is_null() {
+            let (h, s) = (&*(hub as *const Hub), &*(data as *const POWERBROADCAST_SETTING));
+            if s.PowerSetting == GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS && s.DataLength >= 4 {
+                let b = (s.Data.as_ptr() as *const u32).read_unaligned();
+                if b <= 100 && h.lock().seen_brightness(b as f32 / 100.0, true) {
+                    h.ctx.request_repaint();
+                }
+            }
+        }
+        0
+    }
+    // Both live as long as the app.
+    let hub = Box::leak(Box::new(hub.clone()));
+    let to = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS { Callback: Some(told), Context: hub as *const Hub as *mut _ }));
+    let mut handle = std::ptr::null_mut();
+    unsafe {
+        let _ = PowerSettingRegisterNotification(&GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, DEVICE_NOTIFY_CALLBACK, HANDLE(to as *mut _ as _), &mut handle);
+    }
+}
+
 fn brightness_loop(h: &Hub) -> Result<(), wmi::WMIError> {
     #[derive(serde::Deserialize)]
     #[serde(rename = "WmiMonitorBrightnessEvent")]
@@ -430,7 +522,9 @@ fn brightness_loop(h: &Hub) -> Result<(), wmi::WMIError> {
     let con = wmi::WMIConnection::with_namespace_path("root\\WMI", wmi::COMLibrary::new()?)?;
     for e in con.notification::<Changed>()? {
         let b = e?.brightness as f32 / 100.0;
-        h.set(|l| l.toast(Toast::Brightness(b)));
+        if h.lock().seen_brightness(b, false) {
+            h.ctx.request_repaint();
+        }
     }
     Ok(())
 }
