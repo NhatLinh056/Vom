@@ -11,8 +11,8 @@ pub enum Tab {
     Today,
     Timer,
     Shelf,
+    /// Search: sums, currency, programs. Named for what it used to do, as saved settings still say Ask.
     Ask,
-    Notes,
     Settings,
 }
 
@@ -24,7 +24,7 @@ pub enum PetWhen {
 }
 
 /// Every tab a person can show, hide or move. Settings isn't here because it must stay reachable.
-pub const TABS: [Tab; 7] = [Tab::Home, Tab::Music, Tab::Today, Tab::Timer, Tab::Shelf, Tab::Ask, Tab::Notes];
+pub const TABS: [Tab; 6] = [Tab::Home, Tab::Music, Tab::Today, Tab::Timer, Tab::Shelf, Tab::Ask];
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -33,7 +33,7 @@ pub struct Settings {
     #[serde(deserialize_with = "known_tabs")]
     pub tabs: Vec<(Tab, bool)>,
     pub pet: PetWhen,
-    /// Private calendar links, sealed like the API key because anyone holding one can read the calendar.
+    /// Private calendar links, sealed by the OS for this account because anyone holding one can read the calendar.
     pub calendars: Vec<String>,
     pub monitor: usize,
     pub open_on_hover: bool,
@@ -48,9 +48,6 @@ pub struct Settings {
     pub break_min: u32,
     pub water_goal: u32,
     pub water_every_min: u32,
-    pub ai_model: String,
-    /// Encrypted by the OS for this account, never stored readable.
-    pub ai_key_sealed: String,
 }
 
 /// Skips tabs this version doesn't have, so one dropped tab can't cost someone all their settings.
@@ -78,8 +75,6 @@ impl Default for Settings {
             break_min: 5,
             water_goal: 8,
             water_every_min: 0,
-            ai_model: "gemini-flash-latest".into(),
-            ai_key_sealed: String::new(),
         }
     }
 }
@@ -127,6 +122,8 @@ pub struct Task {
 #[serde(default)]
 pub struct Data {
     pub tasks: Vec<Task>,
+    /// From versions that had a notes tab. Kept so saving never erases what someone wrote.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub notes: String,
     pub shelf: Vec<PathBuf>,
     /// From versions that had a clipboard tab. Kept so saving never erases what someone pinned.
@@ -206,8 +203,8 @@ mod tests {
         // 0.1 files have no tab list at all.
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap().tidy().shown().count(), TABS.len());
         // 0.4 files name tabs that are gone; the rest of the file must survive them.
-        let old: Settings = serde_json::from_str(r#"{"tabs":[["Clips",true],["Notes",false],["System",true],["Home",true]],"clipboard":true,"city":"Huế"}"#).unwrap();
-        assert_eq!((old.tabs, old.city.as_str()), (vec![(Tab::Notes, false), (Tab::Home, true)], "Huế"));
+        let old: Settings = serde_json::from_str(r#"{"tabs":[["Clips",true],["Notes",true],["Shelf",false],["System",true],["Home",true]],"clipboard":true,"city":"Huế"}"#).unwrap();
+        assert_eq!((old.tabs, old.city.as_str()), (vec![(Tab::Shelf, false), (Tab::Home, true)], "Huế"));
     }
     #[test]
     fn round_trip_and_recovery() {

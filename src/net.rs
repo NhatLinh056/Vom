@@ -1,6 +1,6 @@
 //! Every outside request the app can make lives in this file.
 use crate::core::lrc::{self, Line};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{sync::OnceLock, time::Duration};
 
 type R<T> = Result<T, String>;
@@ -128,20 +128,6 @@ pub fn calendar_link(s: &str) -> R<String> {
 pub fn convert(amount: f64, from: &str, to: &str) -> R<f64> {
     let v = get(&format!("https://open.er-api.com/v6/latest/{from}"), &[])?;
     v["rates"][to].as_f64().map(|r| r * amount).ok_or_else(|| format!("Không có tỷ giá {from} sang {to}."))
-}
-
-pub fn ask(key: &str, model: &str, prompt: &str) -> R<String> {
-    if !model.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c)) {
-        return Err("Tên model không hợp lệ.".into());
-    }
-    let body = json!({
-        "systemInstruction": {"parts": [{"text": "Trả lời ngắn gọn, bằng ngôn ngữ của người hỏi, văn bản thuần không markdown."}]},
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}]
-    });
-    let v: Value = agent().post(&format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"))
-        .set("x-goog-api-key", key).send_json(body).map_err(why)?.into_json().map_err(|_| "Dữ liệu trả về không đọc được.".to_string())?;
-    let text: String = v["candidates"][0]["content"]["parts"].as_array().map(|p| p.iter().filter_map(|x| x["text"].as_str()).collect()).unwrap_or_default();
-    if text.trim().is_empty() { Err("Gemini không trả lời câu này.".into()) } else { Ok(text.trim().to_string()) }
 }
 
 #[cfg(test)]

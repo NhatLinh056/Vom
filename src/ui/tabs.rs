@@ -72,7 +72,6 @@ impl App {
             Tab::Timer => self.timer_tab(ui, now),
             Tab::Shelf => self.shelf(ui, now, frame),
             Tab::Ask => self.ask(ui),
-            Tab::Notes => self.notes(ui, now),
             Tab::Settings => self.settings(ui, now),
         }
     }
@@ -531,9 +530,12 @@ impl App {
     }
 
     fn ask(&mut self, ui: &mut Ui) {
-        let r = input(ui, &mut self.ask_in, "Phép tính, 100 usd sang vnd, tên app, câu hỏi", 412.0);
+        let r = input(ui, &mut self.ask_in, "Tính, đổi tiền hoặc mở app", 412.0);
         if std::mem::take(&mut self.focus_input) {
             r.request_focus();
+        }
+        if r.changed() {
+            self.hub.lock().answer = None;
         }
         let q = self.ask_in.trim().to_string();
         let math = calc::eval(&q);
@@ -570,49 +572,28 @@ impl App {
                 }
             });
         }
-        let (mut go, mut translate) = (enter && apps.is_empty(), false);
-        ui.horizontal(|ui| {
-            go |= ui.add_enabled(!q.is_empty(), egui::Button::new(if money.is_some() { "Đổi tiền" } else { "Hỏi Gemini" })).clicked();
-            translate = money.is_none() && ui.add_enabled(!q.is_empty(), egui::Button::new("Dịch Việt ↔ Anh")).clicked();
-        });
-        if let (Some((a, from, to)), true) = (money, go) {
-            self.hub.answer(move || net::convert(a, &from, &to).map(|v| format!("{} {from} = {} {to}", calc::pretty(a), calc::pretty(v))));
-        } else if (go || translate) && !q.is_empty() {
-            match store::open_key(&self.set.ai_key_sealed) {
-                Some(key) => {
-                    let model = self.set.ai_model.trim().to_string();
-                    let p = if translate { format!("Dịch đoạn sau: nếu là tiếng Việt thì sang tiếng Anh, còn lại thì sang tiếng Việt. Chỉ trả bản dịch.\n\n{q}") } else { q };
-                    self.hub.answer(move || net::ask(&key, &model, &p));
-                }
-                None => self.hub.set(|l| l.answer = Some(Err("Cần khóa Gemini API. Dán vào Cài đặt một lần là dùng được.".into()))),
+        if let Some((a, from, to)) = money {
+            let (asking, answer) = { let l = self.hub.lock(); (l.asking, l.answer.clone()) };
+            if ui.add_enabled(!asking, egui::Button::new("Đổi tiền")).clicked() || enter {
+                self.hub.answer(move || net::convert(a, &from, &to).map(|v| format!("{} {from} = {} {to}", calc::pretty(a), calc::pretty(v))));
             }
-        }
-        let (asking, answer) = { let l = self.hub.lock(); (l.asking, l.answer.clone()) };
-        ui.add_space(4.0);
-        if asking {
-            note(ui, "Đang hỏi…");
-        }
-        if let Some(a) = answer {
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match a {
-                Ok(t) => {
-                    ui.add(egui::Label::new(RichText::new(&t).font(plain(13.0))).selectable(true).wrap());
-                    if ui.button("Chép").clicked() {
-                        ui.ctx().copy_text(t);
-                    }
+            ui.add_space(2.0);
+            match answer {
+                _ if asking => note(ui, "Đang lấy tỷ giá…"),
+                Some(Ok(t)) => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&t).font(strong(14.0)).color(GOLD));
+                        if ui.button("Chép").clicked() {
+                            ui.ctx().copy_text(t);
+                        }
+                    });
                 }
-                Err(e) => { ui.label(RichText::new(e).color(RED)); }
-            });
-        }
-    }
-
-    fn notes(&mut self, ui: &mut Ui, now: f64) {
-        let size = ui.available_size();
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let r = ui.add_sized(vec2(size.x - 8.0, size.y - 6.0), TextEdit::multiline(&mut self.data.notes).hint_text(RichText::new("Ghi gì cũng được, tự lưu.").color(DIM)).font(plain(13.0)).margin(vec2(10.0, 8.0)));
-            if r.changed() {
-                self.touch(now);
+                Some(Err(e)) => { ui.label(RichText::new(e).color(RED)); }
+                None => {}
             }
-        });
+        } else if apps.is_empty() {
+            note(ui, if low.is_empty() { "Thử: 15% * 200, 100 usd sang vnd, hay tên một app." } else { "Không thấy app nào tên như vậy." });
+        }
     }
 
     fn calendar_setting(&mut self, ui: &mut Ui, now: f64) -> bool {
@@ -758,25 +739,9 @@ impl App {
                         }
                     });
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Khóa Gemini");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let has = !s.ai_key_sealed.is_empty();
-                        let r = ui.add(TextEdit::singleline(&mut self.key_in).password(true).hint_text(RichText::new(if has { "Đã lưu" } else { "Dán rồi Enter" }).color(DIM)).desired_width(96.0).margin(vec2(8.0, 3.0)));
-                        if r.lost_focus() && !self.key_in.trim().is_empty() {
-                            s.ai_key_sealed = store::seal_key(self.key_in.trim());
-                            self.key_in.clear();
-                            dirty = true;
-                        }
-                        if has && icon_button(ui, Icon::Cross, 22.0, "Xóa khóa", false).clicked() {
-                            s.ai_key_sealed.clear();
-                            dirty = true;
-                        }
-                    });
-                });
             });
             ui.add_space(6.0);
-            note(ui, "Alt+` mở ô Hỏi. Dữ liệu chỉ nằm trên máy này.");
+            note(ui, "Alt+` mở ô Tìm. Dữ liệu chỉ nằm trên máy này.");
             ui.horizontal(|ui| {
                 if ui.button("Mở thư mục dữ liệu").clicked() {
                     let _ = std::fs::create_dir_all(store::dir());

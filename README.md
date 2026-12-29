@@ -1,6 +1,6 @@
 # Vòm
 
-App "notch" ở mép trên màn hình cho Windows 10/11, viết bằng Rust. Rê chuột lên để mở, rời chuột để đóng, Alt+` để mở ô Hỏi.
+App "notch" ở mép trên màn hình cho Windows 10/11, viết bằng Rust. Rê chuột lên để mở, rời chuột để đóng, Alt+` để mở ô Tìm (tính nhanh, đổi tiền, mở app).
 
 Trong Cài đặt: bấm một tab để ẩn hoặc hiện, kéo để đổi thứ tự.
 
@@ -32,6 +32,6 @@ Từ Linux: `apt install mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, 
 
 ## Dữ liệu và mạng
 
-Dữ liệu nằm ở `%APPDATA%\Vom`. Khóa Gemini và link lịch được Windows mã hóa theo tài khoản.
+Dữ liệu nằm ở `%APPDATA%\Vom`. Link lịch được Windows mã hóa theo tài khoản.
 
-App chỉ gọi ra ngoài tới: LRCLIB (tên bài và nghệ sĩ, tắt được), Open-Meteo (thành phố đã nhập), open.er-api.com (khi đổi tiền), Gemini (khi hỏi hoặc dịch, bằng khóa của người dùng), và link lịch đã dán.
+App chỉ gọi ra ngoài tới: LRCLIB (tên bài và nghệ sĩ, tắt được), Open-Meteo (thành phố đã nhập), open.er-api.com (khi đổi tiền) và link lịch đã dán.

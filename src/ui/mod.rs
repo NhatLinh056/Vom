@@ -21,8 +21,7 @@ pub fn name_of(t: Tab) -> &'static str {
         Tab::Today => "Hôm nay",
         Tab::Timer => "Hẹn giờ",
         Tab::Shelf => "Kệ file",
-        Tab::Ask => "Hỏi",
-        Tab::Notes => "Ghi chú",
+        Tab::Ask => "Tìm",
         Tab::Settings => "Cài đặt",
     }
 }
@@ -34,8 +33,7 @@ pub fn icon_of(t: Tab) -> Icon {
         Tab::Today => Icon::Check,
         Tab::Timer => Icon::Clock,
         Tab::Shelf => Icon::Tray,
-        Tab::Ask => Icon::Spark,
-        Tab::Notes => Icon::Pencil,
+        Tab::Ask => Icon::Search,
         Tab::Settings => Icon::Gear,
     }
 }
@@ -73,7 +71,6 @@ pub struct App {
     water_at: f64,
     task_in: String,
     ask_in: String,
-    key_in: String,
     month: i32,
     focus_input: bool,
     seek: Option<f32>,
@@ -129,7 +126,6 @@ impl App {
             water_at: 0.0,
             task_in: String::new(),
             ask_in: String::new(),
-            key_in: String::new(),
             month: 0,
             focus_input: false,
             seek: None,
@@ -184,12 +180,7 @@ impl App {
             Tab::Timer => vec2(W, 160.0),
             Tab::Shelf if self.data.shelf.is_empty() => vec2(W, 128.0),
             Tab::Shelf => vec2(W, 72.0 + 36.0 * self.data.shelf.len().clamp(1, 4) as f32),
-            Tab::Ask => {
-                let l = self.hub.lock();
-                let h = if l.asking || l.answer.is_some() { 212.0 } else if self.ask_in.trim().is_empty() || crate::core::calc::eval(&self.ask_in).is_some() { 102.0 } else { 130.0 };
-                vec2(W, h)
-            }
-            Tab::Notes => vec2(W, 190.0),
+            Tab::Ask => vec2(W, if self.ask_in.trim().is_empty() || crate::core::calc::eval(&self.ask_in).is_some() { 102.0 } else { 130.0 }),
             Tab::Settings => vec2(W, 268.0),
         }
     }
@@ -808,10 +799,10 @@ struct Demo {
     asked: bool,
 }
 
-const SHOTS: [(&str, Option<Tab>); 13] = [
+const SHOTS: [(&str, Option<Tab>); 12] = [
     ("01-ranh", None), ("02-loi-nhac", None), ("03-am-luong", None), ("04-hen-gio", None),
     ("05-nha", Some(Tab::Home)), ("06-nhac", Some(Tab::Music)), ("07-hom-nay", Some(Tab::Today)), ("08-hen-gio", Some(Tab::Timer)),
-    ("09-ke-file", Some(Tab::Shelf)), ("10-hoi", Some(Tab::Ask)), ("11-ghi-chu", Some(Tab::Notes)), ("12-cai-dat", Some(Tab::Settings)), ("13-chao", None),
+    ("09-ke-file", Some(Tab::Shelf)), ("10-tim", Some(Tab::Ask)), ("11-cai-dat", Some(Tab::Settings)), ("12-chao", None),
 ];
 
 impl Demo {
@@ -823,7 +814,6 @@ impl Demo {
         }
         app.data.water.insert(day, 5);
         app.data.focus.insert(day, 75);
-        app.data.notes = "Ý tưởng cho cuối tuần:\n- dọn lại góc làm việc\n- thử quán bún mới đầu ngõ".into();
         app.data.shelf = ["bao-cao-tuan.docx", "anh-san-pham.png", "hop-dong-ban-cuoi.pdf"].iter().map(|f| PathBuf::from("/tmp/demo").join(f)).collect();
         app.ask_in = "1250000 * 3 + 8%".into();
         let mut l = app.hub.lock();
@@ -889,7 +879,7 @@ impl App {
                 m.playing = d.step != 0;
             }
             self.hub.lock().mic = vec![];
-            if d.step == 12 {
+            if d.step == 11 {
                 self.hub.lock().media = None;
                 self.greet(now - 2.4);
             }
