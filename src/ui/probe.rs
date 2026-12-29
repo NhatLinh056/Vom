@@ -1,24 +1,23 @@
 //! Finds out where frames go on a particular machine. Runs only in a copy named "…do-lag.exe": it moves the
 //! notch about for half a minute in several ways, timing every step, and writes the numbers beside itself.
 //! Nothing about the person or what is on the screen is recorded.
+use crate::core::clock::Beat;
 use std::{fmt::Write, path::PathBuf, time::Instant};
 
 /// How a stretch of the test waits for the screen, and whether the window keeps its cut-out.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Way {
     pub name: &'static str,
-    pub flush: bool,
-    pub vsync: bool,
+    pub beat: Beat,
     pub cut: bool,
 }
 
-pub const WAYS: [Way; 6] = [
-    Way { name: "flush+cut (1.0)", flush: true, vsync: false, cut: true },
-    Way { name: "vsync+cut", flush: false, vsync: true, cut: true },
-    Way { name: "flush, whole window", flush: true, vsync: false, cut: false },
-    Way { name: "vsync, whole window", flush: false, vsync: true, cut: false },
-    Way { name: "both+cut", flush: true, vsync: true, cut: true },
-    Way { name: "free, whole window", flush: false, vsync: false, cut: false },
+pub const WAYS: [Way; 5] = [
+    Way { name: "compositor clock", beat: Beat::Compositor, cut: true },
+    Way { name: "vertical blank", beat: Beat::Blank, cut: true },
+    Way { name: "flush", beat: Beat::Flush, cut: true },
+    Way { name: "compositor clock, whole window", beat: Beat::Compositor, cut: false },
+    Way { name: "vertical blank, whole window", beat: Beat::Blank, cut: false },
 ];
 const EACH: f64 = 4.5;
 
@@ -36,6 +35,7 @@ struct Frame {
 pub struct Probe {
     path: PathBuf,
     pub about: String,
+    pub pace: String,
     began: Option<f64>,
     frames: Vec<Frame>,
     now: Frame,
@@ -44,6 +44,7 @@ pub struct Probe {
     done: Instant,
     slow: String,
     slow_n: usize,
+    stalls: String,
     wrote: Instant,
 }
 
@@ -58,7 +59,7 @@ impl Probe {
             return None;
         }
         let t = Instant::now();
-        Some(Self { path: exe.with_extension("txt"), about: String::new(), began: None, frames: vec![], now: Frame::default(), hook: t, drawn: t, done: t, slow: String::new(), slow_n: 0, wrote: t })
+        Some(Self { path: exe.with_extension("txt"), about: String::new(), pace: String::new(), began: None, frames: vec![], now: Frame::default(), hook: t, drawn: t, done: t, slow: String::new(), slow_n: 0, stalls: String::new(), wrote: t })
     }
 
     /// Which way is being tried, and how far into it.
@@ -84,6 +85,10 @@ impl Probe {
         let gap = ms(self.drawn, t);
         // The numbers in hand belong to the frame before; its gap is the time until this one.
         self.now.gap = gap;
+        if gap > 100.0 && self.way(now).is_some() {
+            let f = self.now;
+            let _ = writeln!(self.stalls, "stall {gap:.0} ms in way {}: wait {:.1} ui {:.1} cut {:.1} paint {:.1}", f.way, f.wait, f.ui, f.cut, f.paint);
+        }
         match self.way(now) {
             Some((way, into)) if into > 0.4 && self.now.way == way => self.frames.push(self.now),
             _ => {}
@@ -101,7 +106,7 @@ impl Probe {
     pub fn end(&mut self, now: f64, hz: f64, what: impl Fn() -> String) {
         self.done = Instant::now();
         self.now.ui = ms(self.drawn, self.done);
-        if self.began.is_some() && self.way(now).is_none() && self.slow_n < 400 && (self.now.ui > 8.0 || (self.now.wait > 2600.0 / hz)) {
+        if self.began.is_some() && self.way(now).is_none() && self.slow_n < 400 && (self.now.ui > 8.0 || (self.now.wait > 4600.0 / hz)) {
             self.slow_n += 1;
             let f = self.now;
             let _ = writeln!(self.slow, "{now:.2}s wait {:.1} ui {:.1} cut {:.1} | {}", f.wait, f.ui, f.cut, what());
@@ -114,7 +119,7 @@ impl Probe {
     }
 
     fn report(&self, hz: f64) -> String {
-        let mut s = format!("{}\nhz {hz:.2}\n", self.about);
+        let mut s = format!("{}\nhz {hz:.2}\npace {}\n{}", self.about, self.pace, self.stalls);
         for (i, w) in WAYS.iter().enumerate() {
             let f: Vec<&Frame> = self.frames.iter().filter(|f| f.way == i).collect();
             if f.is_empty() {

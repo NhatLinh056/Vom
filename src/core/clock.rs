@@ -43,6 +43,76 @@ pub fn since_refresh(since: f64, period: f64) -> f64 {
     (since + period * 0.25).rem_euclid(period) - period * 0.25
 }
 
+/// The ways of waiting for the screen. Which one is steady depends on the machine: one that keeps time on
+/// one graphics driver misses a third of the refreshes on another.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Beat {
+    /// The compositor's own clock, on Windows 11.
+    Compositor,
+    /// The screen's vertical blank.
+    Blank,
+    /// "Everything drawn so far has been shown."
+    Flush,
+}
+
+pub const BEATS: [Beat; 3] = [Beat::Compositor, Beat::Blank, Beat::Flush];
+
+#[derive(Default)]
+/// Watches how often frames come late, moves to the next way of waiting when the present one does badly,
+/// and stays with the best once all have had a turn.
+pub struct Pacer {
+    on: usize,
+    seen: u32,
+    late: u32,
+    /// Share of late frames for each way tried, over 1 when it didn't work at all.
+    score: [Option<f32>; BEATS.len()],
+    settled: bool,
+    pub fixed: Option<Beat>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Pacer {
+    const TRIAL: u32 = 150;
+    pub fn beat(&self) -> Beat {
+        self.fixed.unwrap_or(BEATS[self.on])
+    }
+    /// A frame came `gap` seconds after the one before, when one refresh lasts `period`.
+    pub fn frame(&mut self, gap: f64, period: f64) {
+        if self.settled || self.fixed.is_some() {
+            return;
+        }
+        self.seen += 1;
+        // Too soon is as bad: a wait that returns at once isn't one.
+        self.late += !(0.4..1.5).contains(&(gap / period)) as u32;
+        if self.seen >= Self::TRIAL {
+            self.judge(self.late as f32 / self.seen as f32);
+        }
+    }
+    pub fn about(&self) -> String {
+        format!("{:?} settled {} score {:?}", self.beat(), self.settled, self.score)
+    }
+    /// This way of waiting doesn't exist here.
+    pub fn broken(&mut self) {
+        if self.fixed.is_none() {
+            self.judge(2.0);
+        }
+    }
+    fn judge(&mut self, score: f32) {
+        self.score[self.on] = Some(score);
+        (self.seen, self.late) = (0, 0);
+        if score < 0.04 {
+            self.settled = true;
+        } else if let Some(next) = self.score.iter().position(|s| s.is_none()) {
+            self.on = next;
+        } else {
+            let best = |a: &usize, b: &usize| self.score[*a].unwrap_or(9.0).total_cmp(&self.score[*b].unwrap_or(9.0));
+            self.on = (0..BEATS.len()).min_by(best).unwrap_or(0);
+            // Three failures would mean nothing here can wait; the caller sleeps instead.
+            self.settled = true;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,6 +146,29 @@ mod tests {
         assert_eq!(c.step(true, true, r(8.0), 0.0).0, 8.0);
         assert_eq!(c.step(false, true, r(8.0), 4.0).0, 12.0);
         assert_eq!(c.step(false, true, r(60.0), 5.0).0, 60.0);
+    }
+    #[test]
+    fn keeps_the_steadiest_way_of_waiting() {
+        let p = 1.0 / 165.0;
+        let run = |c: &mut Pacer, late_every: usize| (1..=150).for_each(|i| c.frame(if i % late_every == 0 { p * 2.0 } else { p }, p));
+        let mut c = Pacer::default();
+        run(&mut c, 151);
+        assert!(c.settled && c.beat() == Beat::Compositor, "good at once, so nothing else is tried");
+        let mut c = Pacer::default();
+        c.broken();
+        assert_eq!(c.beat(), Beat::Blank);
+        run(&mut c, 10);
+        assert_eq!(c.beat(), Beat::Flush);
+        run(&mut c, 3);
+        assert_eq!((c.beat(), c.settled), (Beat::Blank, true));
+        run(&mut c, 2);
+        assert_eq!(c.beat(), Beat::Blank);
+    }
+    #[test]
+    fn a_wait_that_returns_at_once_is_no_wait() {
+        let mut c = Pacer::default();
+        (0..150).for_each(|_| c.frame(0.001, 0.006));
+        assert_eq!(c.beat(), Beat::Blank);
     }
     #[test]
     fn refresh_phase() {

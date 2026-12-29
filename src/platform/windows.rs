@@ -1,4 +1,4 @@
-use crate::core::clock::{Clock, Report};
+use crate::core::clock::{Beat, Clock, Pacer, Report};
 use crate::live::{decode_art, AudioCmd, Hub, Media, MediaCmd, Power, Toast};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{path::{Path, PathBuf}, sync::mpsc, thread::sleep, time::{Duration, Instant}};
@@ -9,10 +9,10 @@ use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Foundation::*,
-        Graphics::{Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO}, Gdi::*, OpenGL::wglGetProcAddress},
+        Graphics::{Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO}, Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput}, Gdi::*},
         Media::Audio::{eConsole, eRender, Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE, AUDIO_VOLUME_NOTIFICATION_DATA},
         Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
-        System::{Com::{StructuredStorage::PROPVARIANT, *}, Variant::VT_LPWSTR, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::{CF_HDROP, CF_UNICODETEXT}, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, Performance::{QueryPerformanceCounter, QueryPerformanceFrequency}, SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS}, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
+        System::{LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32}, Com::{StructuredStorage::PROPVARIANT, *}, Variant::VT_LPWSTR, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::{CF_HDROP, CF_UNICODETEXT}, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, Performance::{QueryPerformanceCounter, QueryPerformanceFrequency}, SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS}, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
         UI::{HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_OEM_3}, Shell::DROPFILES, WindowsAndMessaging::*},
     },
 };
@@ -31,7 +31,22 @@ pub struct Window {
     /// For measuring: leave the window uncut, and time spent on its outline and place.
     pub whole: bool,
     pub spent: Duration,
-    synced: Option<bool>,
+    pub pacer: Pacer,
+    tick: Option<Tick>,
+    /// Waits in a row that ended before a refresh could have come.
+    soon: u32,
+    /// The screen the notch is on, for its vertical blank.
+    output: Option<(HMONITOR, IDXGIOutput)>,
+}
+
+/// `DCompositionWaitForCompositorClock`, looked up by name because Windows 10 lacks it.
+type Tick = unsafe extern "system" fn(u32, *const HANDLE, u32) -> u32;
+
+fn compositor_clock() -> Option<Tick> {
+    unsafe {
+        let dll = LoadLibraryExW(w!("dcomp.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        GetProcAddress(dll, windows::core::s!("DCompositionWaitForCompositorClock")).map(|f| std::mem::transmute(f))
+    }
 }
 
 static NOTCH: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -52,6 +67,13 @@ fn smooth() {
     }
 }
 
+fn output_of(on: HMONITOR) -> Option<IDXGIOutput> {
+    unsafe {
+        let f: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        (0..).map_while(|i| f.EnumAdapters1(i).ok()).flat_map(|a| (0..).map_while(move |i| a.EnumOutputs(i).ok())).find(|o| o.GetDesc().is_ok_and(|d| d.Monitor == on))
+    }
+}
+
 impl Window {
     pub fn new(cc: &eframe::CreationContext, hub: &Hub) -> Self {
         let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
@@ -60,7 +82,7 @@ impl Window {
         };
         smooth();
         NOTCH.store(hwnd.0 as isize, Ordering::Relaxed);
-        Self { hwnd, placed: None, shape: vec![], _tray: tray(hub), whole: false, spent: Duration::ZERO, synced: None }
+        Self { hwnd, placed: None, shape: vec![], _tray: tray(hub), whole: false, spent: Duration::ZERO, pacer: Pacer::default(), tick: compositor_clock(), output: None, soon: 0 }
     }
 
     /// Centres the window on the top edge of the chosen screen, or parks it above the screen.
@@ -83,25 +105,59 @@ impl Window {
         }
     }
 
+    /// One refresh, waited for in the way that has proved steadiest. False when that way doesn't work here.
+    fn beat(&mut self) -> bool {
+        unsafe {
+            match self.pacer.beat() {
+                // 0 is the clock's tick when no other handles are waited on; anything else is a timeout or a failure.
+                Beat::Compositor => self.tick.is_some_and(|f| f(0, std::ptr::null(), 50) == 0),
+                Beat::Blank => {
+                    let on = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY);
+                    if self.output.as_ref().is_none_or(|o| o.0 != on) {
+                        self.output = output_of(on).map(|o| (on, o));
+                    }
+                    let ok = self.output.as_ref().is_some_and(|o| o.1.WaitForVBlank().is_ok());
+                    if !ok {
+                        self.output = None;
+                    }
+                    ok
+                }
+                Beat::Flush => DwmFlush().is_ok(),
+            }
+        }
+    }
+
     /// Waits for the screen to be `every` refreshes further on. Gives how long ago that refresh was and
     /// the time between two, in seconds, so motion can be drawn for the exact moment.
-    pub fn next_frame(&mut self, every: u32, last: Instant) -> Option<(f64, f64)> {
+    /// `flowing` when the last frame asked for this one right away, so its timing says something about the wait.
+    pub fn next_frame(&mut self, every: u32, last: Instant, flowing: bool) -> Option<(f64, f64)> {
+        let mut waited = true;
+        for _ in 0..every {
+            waited &= self.beat();
+        }
         unsafe {
-            let mut flushed = true;
-            for _ in 0..every {
-                flushed &= DwmFlush().is_ok();
-            }
             let mut t = DWM_TIMING_INFO { cbSize: size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
             let (mut now, mut hz) = (0i64, 0i64);
             let timed = DwmGetCompositionTimingInfo(HWND::default(), &mut t).is_ok() && QueryPerformanceFrequency(&mut hz).is_ok() && hz > 0;
             let period = Some(t.qpcRefreshPeriod as f64 / hz.max(1) as f64).filter(|p| timed && (0.002..0.05).contains(p));
-            // With the screen off or no compositor the wait returns at once; don't spin.
-            let least = Duration::from_secs_f64(period.unwrap_or(1.0 / 60.0) * every as f64 * 0.5);
-            if last.elapsed() < least {
-                sleep((least * 2).saturating_sub(last.elapsed()));
-                flushed = false;
+            if !waited {
+                self.pacer.broken();
+            } else if let (true, 1, Some(p)) = (flowing, every, period) {
+                self.pacer.frame(last.elapsed().as_secs_f64(), p);
             }
-            let period = period.filter(|_| flushed)?;
+            // With the screen off or no compositor the wait returns at once; don't spin.
+            // Once can be a late frame catching up with the next refresh; twice running is no wait at all.
+            let one = period.unwrap_or(1.0 / 60.0);
+            if !waited || last.elapsed().as_secs_f64() < one * (every as f64 - 0.7) {
+                self.soon += 1;
+                if !waited || self.soon > 1 {
+                    sleep(Duration::from_secs_f64(one * every as f64).saturating_sub(last.elapsed()));
+                    waited = false;
+                }
+            } else {
+                self.soon = 0;
+            }
+            let period = period.filter(|_| waited)?;
             QueryPerformanceCounter(&mut now).ok()?;
             Some((crate::core::clock::since_refresh((now - t.qpcVBlank as i64) as f64 / hz as f64, period), period))
         }
@@ -135,27 +191,13 @@ impl Window {
         let raw: Vec<POINT> = pts.iter().map(|&(x, y)| POINT { x, y }).collect();
         unsafe {
             let rgn = CreatePolygonRgn(&raw, WINDING);
-            // On success the system owns the region.
-            if !rgn.is_invalid() && SetWindowRgn(self.hwnd, Some(rgn), true) == 0 {
+            // On success the system owns the region. No repaint is asked for: a fresh frame follows anyway.
+            if !rgn.is_invalid() && SetWindowRgn(self.hwnd, Some(rgn), false) == 0 {
                 let _ = DeleteObject(rgn.into());
             }
         }
         self.shape = pts;
         self.spent += began.elapsed();
-    }
-
-    /// Makes the graphics driver wait for the screen, or not. Only for measuring.
-    pub fn vsync(&mut self, on: bool) {
-        if self.synced == Some(on) {
-            return;
-        }
-        self.synced = Some(on);
-        unsafe {
-            if let Some(f) = wglGetProcAddress(windows::core::s!("wglSwapIntervalEXT")) {
-                let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
-                set(on as i32);
-            }
-        }
     }
 
     /// The machine as far as drawing goes: graphics driver, screens, power.

@@ -3,14 +3,14 @@ use std::{path::{Path, PathBuf}, sync::mpsc};
 
 pub struct Window {
     pub whole: bool,
+    pub pacer: crate::core::clock::Pacer,
     pub spent: std::time::Duration,
 }
 impl Window {
-    pub fn new(_: &eframe::CreationContext, _: &Hub) -> Self { Window { whole: false, spent: Default::default() } }
+    pub fn new(_: &eframe::CreationContext, _: &Hub) -> Self { Window { whole: false, pacer: Default::default(), spent: Default::default() } }
     pub fn place(&mut self, _monitor: usize, _size: egui::Vec2, _hidden: bool) {}
-    pub fn next_frame(&mut self, _every: u32, _last: std::time::Instant) -> Option<(f64, f64)> { None }
+    pub fn next_frame(&mut self, _every: u32, _last: std::time::Instant, _flowing: bool) -> Option<(f64, f64)> { None }
     pub fn touched(&self) -> bool { false }
-    pub fn vsync(&mut self, _: bool) {}
     pub fn about(&self, _: Option<&eframe::glow::Context>) -> String { String::new() }
     pub fn cursor(&self, _ppp: f32) -> Option<egui::Pos2> { None }
     pub fn shape(&mut self, _outline: &[egui::Pos2], _ppp: f32) {}

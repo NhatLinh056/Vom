@@ -110,6 +110,7 @@ pub struct App {
     hz: f64,
     /// Something is moving that deserves every refresh.
     quick: bool,
+    flowing: bool,
     /// What the closed notch is showing and since when, so new content fades in.
     face: (u8, f64),
     /// The lyric line on the closed notch.
@@ -187,6 +188,7 @@ impl App {
             frame_at: (Instant::now(), 0.0),
             hz: 60.0,
             quick: false,
+            flowing: false,
             face: (0, -9.0),
             gone: None,
             ticker: Ticker::default(),
@@ -289,6 +291,8 @@ impl App {
         // The notch never sleeps longer than a minute, so a bigger hole means the computer did.
         if (wall - self.ticked).num_seconds() > 300 && self.demo.is_none() {
             self.greet_at = Some(now + 1.5);
+            // Waits that failed while the screen was off deserve another try.
+            self.win.pacer = Default::default();
         }
         self.ticked = wall;
         if self.greet_at.is_some_and(|t| now >= t) && self.warm >= 10 && !self.hub.lock().fullscreen {
@@ -856,19 +860,19 @@ impl eframe::App for App {
     /// Graphics cards allow huge textures and egui sizes its letter sheet by that; this is plenty.
     fn raw_input_hook(&mut self, _: &Context, raw: &mut egui::RawInput) {
         raw.max_texture_side = Some(2048);
-        // In the middle of motion, draw once per refresh and tell time by the screen. The bars and the
-        // pet's swaying look the same at about 60, which spares the battery on fast screens.
+        // While open or in motion, draw once per refresh and tell time by the screen. The closed notch's
+        // bars look the same at about 80, which spares the battery on fast screens.
         let mut t = raw.time.unwrap_or(0.0);
         let way = self.probe.as_ref().and_then(|p| p.way(self.frame_at.1)).map(|w| probe::WAYS[w.0]);
         if let Some(p) = &mut self.probe {
             p.waiting();
-            self.win.vsync(way.is_some_and(|w| w.vsync));
+            self.win.pacer.fixed = way.map(|w| w.beat);
             self.win.whole = way.is_some_and(|w| !w.cut);
         }
-        if self.frame_at.0.elapsed() < Duration::from_millis(60) && self.demo.is_none() && way.is_none_or(|w| w.flush) {
+        if self.frame_at.0.elapsed() < Duration::from_millis(60) && self.demo.is_none() {
             let start = Instant::now();
-            let every = if self.quick { 1 } else { (self.hz / 60.0).round().max(1.0) as u32 };
-            let shown = self.win.next_frame(every, self.frame_at.0);
+            let every = if self.quick { 1 } else { (self.hz / 80.0).round().max(1.0) as u32 };
+            let shown = self.win.next_frame(every, self.frame_at.0, self.flowing);
             t += start.elapsed().as_secs_f64();
             if let Some((ago, period)) = shown {
                 t -= ago;
@@ -978,6 +982,7 @@ impl eframe::App for App {
             if self.warm >= 10 && now > 9.0 {
                 p.begin(now);
             }
+            ctx.request_repaint_after(Duration::from_millis(300));
             if let Some((way, t)) = p.way(now) {
                 // Opens, changes tab, closes to a message, over and over.
                 let step = t % 1.5;
@@ -1131,15 +1136,17 @@ impl eframe::App for App {
                 c.set_clip_rect(clip);
                 egui::Image::new(&a.1).corner_radius((r.width() * 0.09).max(4.0) as u8).paint_at(&c, r);
             }
-            self.quick = moving || now - self.ticker.since < 0.4 || now - self.line_at < 0.5 || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.toast.is_some() && !self.guiding || self.gone.is_some() || self.pet_held || self.pet.greeting(now)
+            self.quick = self.open || moving || now - self.ticker.since < 0.4 || now - self.line_at < 0.5 || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.toast.is_some() && !self.guiding || self.gone.is_some() || self.pet_held || self.pet.greeting(now)
                 || ctx.input(|i| i.pointer.any_down() || i.pointer.is_moving() || i.smooth_scroll_delta != Vec2::ZERO);
-            if moving || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.gone.is_some() {
+            self.flowing = moving || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.gone.is_some();
+            if self.flowing {
                 ctx.request_repaint();
             }
         });
-        self.schedule(ctx, now, hidden);
+        self.flowing |= self.schedule(ctx, now, hidden) == 0.0;
         if let Some(mut p) = self.probe.take() {
             p.cut(std::mem::take(&mut self.win.spent));
+            p.pace = self.win.pacer.about();
             p.end(now, self.hz, || format!("{:?} open {} size {:.0}x{:.0} toast {} music {} pet {:.1} quick {}", self.tab, self.open, self.size.x, self.size.y, self.toast.is_some(), self.playing(), self.pet.out, self.quick));
             self.probe = Some(p);
         }
@@ -1149,7 +1156,7 @@ impl eframe::App for App {
 
 impl App {
     /// Sleeps until something on screen will actually look different.
-    fn schedule(&self, ctx: &Context, now: f64, hidden: bool) {
+    fn schedule(&self, ctx: &Context, now: f64, hidden: bool) -> f64 {
         let mut wait = 60.0 - Local::now().second() as f64 + 0.05;
         if self.timer.is_some_and(|t| t.running()) {
             wait = wait.min(if hidden { 1.0 } else { 0.25 });
@@ -1187,6 +1194,7 @@ impl App {
             wait = wait.min(0.1);
         }
         ctx.request_repaint_after(Duration::from_secs_f64(wait));
+        wait
     }
 }
 
