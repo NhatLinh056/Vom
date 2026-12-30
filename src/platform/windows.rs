@@ -13,7 +13,7 @@ use windows::{
         Graphics::{Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO}, Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput}, Gdi::*},
         Media::Audio::{eConsole, eRender, Endpoints::{IAudioEndpointVolume, IAudioMeterInformation, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE, AUDIO_VOLUME_NOTIFICATION_DATA},
         Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
-        System::{LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32}, Com::{StructuredStorage::PROPVARIANT, *}, Variant::VT_LPWSTR, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::{CF_HDROP, CF_UNICODETEXT}, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, Performance::{QueryPerformanceCounter, QueryPerformanceFrequency}, SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS}, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
+        System::{LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32}, Com::{StructuredStorage::PROPVARIANT, *}, Variant::VT_LPWSTR, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::{CF_HDROP, CF_UNICODETEXT}, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, Performance::{QueryPerformanceCounter, QueryPerformanceFrequency}, SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS}, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetProcessWorkingSetSize, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
         UI::{HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_OEM_3}, Shell::DROPFILES, WindowsAndMessaging::*},
     },
 };
@@ -65,6 +65,14 @@ fn smooth() {
     unsafe {
         let _ = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &p as *const _ as _, size_of_val(&p) as u32);
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
+
+/// Hands memory that isn't being used back to Windows: mostly what the graphics driver and the fonts
+/// touched once while starting. Whatever is needed again comes back by itself, page by page.
+pub fn trim() {
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
 

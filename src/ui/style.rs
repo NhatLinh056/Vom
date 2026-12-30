@@ -259,6 +259,29 @@ pub fn glide(ctx: &Context, id: egui::Id, to: f32, rate: f32) -> f32 {
     next
 }
 
+/// Like `glide`, but it gathers speed and slows down like something with weight. Asked for a new place on
+/// the way, it carries on from the speed it has, so key after key becomes one long movement.
+pub fn swing(ctx: &Context, id: egui::Id, to: f32, rate: f32) -> f32 {
+    let dt = ctx.input(|i| i.stable_dt).min(0.034);
+    let (at, vel) = ctx.data(|d| d.get_temp::<(f32, f32)>(id)).unwrap_or((to, 0.0));
+    let next = sway(at, vel, to, rate, dt);
+    ctx.data_mut(|d| d.insert_temp(id, next));
+    if next != (to, 0.0) {
+        ctx.request_repaint();
+    }
+    next.0
+}
+
+/// A critically damped spring, solved exactly, so it lands the same at any frame rate and never overshoots
+/// from rest.
+fn sway(at: f32, vel: f32, to: f32, rate: f32, dt: f32) -> (f32, f32) {
+    let off = at - to;
+    let push = vel + rate * off;
+    let fall = (-rate * dt).exp();
+    let (off, vel) = ((off + push * dt) * fall, (vel - rate * push * dt) * fall);
+    if off.abs() < 0.0006 && vel.abs() < 0.02 { (to, 0.0) } else { (to + off, vel) }
+}
+
 fn chase(at: f32, to: f32, rate: f32, dt: f32) -> f32 {
     if (to - at).abs() < 0.0008 { to } else { to + (at - to) * (-rate * dt).exp() }
 }
@@ -270,7 +293,7 @@ pub fn drag_bar(ui: &mut Ui, name: &str, w: f32, v: f32, color: Color32) -> (Opt
     let at = resp.interact_pointer_pos().map(|p| ((p.x - r.left()) / r.width()).clamp(0.0, 1.0));
     let big = ui.ctx().animate_bool_with_time_and_easing(id.with("big"), resp.hovered() || at.is_some(), 0.14, ease);
     // Under the finger it keeps up within a frame or two; left alone it eases to wherever it should be.
-    let v = glide(ui.ctx(), id.with("at"), at.unwrap_or(v).clamp(0.0, 1.0), if at.is_some() { 70.0 } else { 18.0 });
+    let v = swing(ui.ctx(), id.with("at"), at.unwrap_or(v).clamp(0.0, 1.0), if at.is_some() { 95.0 } else { 26.0 }).clamp(0.0, 1.0);
     let track = Rect::from_center_size(r.center(), vec2(w, 4.0 + 2.5 * big));
     bar(ui, track, v, color);
     if big > 0.0 {
@@ -426,6 +449,26 @@ pub fn ease(t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bars_swing_smoothly() {
+        for fps in [60.0f32, 165.0] {
+            let (mut at, mut vel, mut peak, mut jolt) = (0.2f32, 0.0f32, 0.0f32, 0.0f32);
+            // The volume key held down: two more each 33 ms, then let go.
+            for i in 0..(1.2 * fps) as u32 {
+                let t = i as f32 / fps;
+                let to = 0.2 + 0.02 * ((t / 0.033).floor() + 1.0).min(15.0);
+                let was = vel;
+                (at, vel) = sway(at, vel, to, 24.0, 1.0 / fps);
+                (peak, jolt) = (peak.max(at), jolt.max((vel - was).abs()));
+            }
+            assert!((at, vel) == (0.5, 0.0) && peak < 0.504, "{fps} {at} {vel} {peak}");
+            assert!(jolt < 0.25, "speed changes gently: {fps} {jolt}");
+        }
+        let (mut a, mut b) = ((0.0, 0.0), (0.0, 0.0));
+        (0..10).for_each(|_| a = sway(a.0, a.1, 1.0, 20.0, 0.01));
+        (0..20).for_each(|_| b = sway(b.0, b.1, 1.0, 20.0, 0.005));
+        assert!((a.0 - b.0).abs() < 1e-4);
+    }
     #[test]
     fn chasing_is_smooth_at_any_frame_rate() {
         for fps in [30.0f32, 60.0, 144.0] {

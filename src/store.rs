@@ -47,6 +47,8 @@ pub struct Settings {
     pub lyrics_in_notch: bool,
     /// Show what is playing on the closed notch.
     pub music_in_notch: bool,
+    /// The pet shows up now and then of its own accord.
+    pub pet_visits: bool,
     pub popups: bool,
     pub privacy_dots: bool,
     pub autostart: bool,
@@ -81,6 +83,7 @@ impl Default for Settings {
             show_lyrics: true,
             lyrics_in_notch: true,
             music_in_notch: true,
+            pet_visits: true,
             popups: true,
             privacy_dots: true,
             autostart: false,

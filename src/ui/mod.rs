@@ -81,6 +81,13 @@ pub struct App {
     verses: ((u64, usize, usize, bool, u32), Vec<(f32, f32)>),
     pet: Pet,
     pet_held: bool,
+    /// When the pet next drops by a closed notch, and next takes a turn round an open one.
+    visit_at: f64,
+    trip_at: f64,
+    /// When unused memory next goes back to Windows.
+    trim_at: f64,
+    /// Rows in sight that it can fly between.
+    perches: std::cell::RefCell<Vec<Rect>>,
     pet_seen: f64,
     /// When to say hello next: just after starting, and after the computer wakes from sleep.
     greet_at: Option<f64>,
@@ -171,6 +178,10 @@ impl App {
             verses: Default::default(),
             pet: Pet::default(),
             pet_held: false,
+            visit_at: 100.0,
+            trip_at: f64::MAX,
+            trim_at: 20.0,
+            perches: Default::default(),
             pet_seen: 0.0,
             greet_at: None,
             ticked: Local::now().naive_local(),
@@ -204,6 +215,7 @@ impl App {
         if let Some(p) = &mut app.probe {
             p.about = app.win.about(cc.gl.as_deref());
         }
+        app.pet.shuffle(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() ^ d.as_secs() as u32));
         app.tab = app.set.shown().next().unwrap_or(Tab::Home);
         app.push_prefs();
         match demo {
@@ -501,6 +513,64 @@ impl App {
         }
     }
 
+    /// Now and then the pet does something nobody asked for. Never over a running timer, a message, typing
+    /// or a full-screen program, and a press sends it home.
+    fn pet_whims(&mut self, ctx: &Context, now: f64, busy: bool, panel: Rect) {
+        if self.demo.is_some() || self.probe.as_ref().is_some_and(|p| p.way(now).is_some()) {
+            return;
+        }
+        let (pressed, still) = ctx.input(|i| (i.pointer.any_pressed() || !i.keys_down.is_empty(), i.pointer.time_since_last_click() > 2.5));
+        if pressed {
+            self.pet.go_home(now);
+        }
+        let calm = self.set.pet_visits && self.set.pet != PetWhen::Never && !busy && !pressed && !self.pet_held && self.toast.is_none() && !self.timer.is_some_and(|t| t.running()) && !self.hub.lock().fullscreen && !self.pet.greeting(now);
+        if now >= self.visit_at {
+            if calm && !self.open {
+                let kind = (self.pet.rand() * pet::VISITS as f32) as u32;
+                self.pet.drop_by(now, kind);
+            }
+            self.visit_at = now + 240.0 + 360.0 * self.pet.rand() as f64;
+        }
+        if !self.open {
+            self.trip_at = f64::MAX;
+        } else if self.trip_at == f64::MAX {
+            // Sometimes right as the notch opens, otherwise after a while.
+            self.trip_at = now + if self.pet.rand() < 0.3 { 1.1 } else { 14.0 + 20.0 * self.pet.rand() as f64 };
+        } else if now >= self.trip_at {
+            if calm && still && self.pet.out == 1.0 && !ctx.wants_keyboard_input() {
+                let stops = self.route(panel);
+                self.pet.wander(now, stops);
+            }
+            self.trip_at = now + 25.0 + 40.0 * self.pet.rand() as f64;
+        }
+    }
+
+    /// Along the tabs, or in and out between the tasks in sight, or a loop round the panel.
+    fn route(&mut self, r: Rect) -> Vec<Pos2> {
+        let rows = self.perches.borrow().clone();
+        let at = |x: f32, y: f32| Pos2::new(egui::lerp(r.x_range(), x), y);
+        let strip = r.top() + PAD.y + 11.0;
+        let low = r.bottom() - 30.0;
+        if rows.len() > 1 {
+            // Weaves down through the gaps, one side and then the other, and back up the middle.
+            let mut v = vec![at(0.62, strip + 14.0)];
+            for (i, row) in rows.iter().take(5).enumerate() {
+                v.push(Pos2::new(egui::lerp(row.x_range(), if i % 2 == 0 { 0.88 } else { 0.2 }), row.bottom()));
+            }
+            v.push(at(0.55, low));
+            return v;
+        }
+        let mut v = if self.pet.rand() < 0.5 {
+            vec![at(0.8, strip + 6.0), at(0.52, strip), at(0.28, strip + 5.0), at(0.08, strip), at(0.1, low), at(0.5, low - 8.0)]
+        } else {
+            vec![at(0.55, low), at(0.3, strip + 26.0), at(0.08, low - 10.0), at(0.4, strip + 8.0), at(0.75, strip + 18.0)]
+        };
+        if self.pet.rand() < 0.5 {
+            v.reverse();
+        }
+        v
+    }
+
     /// Where the pet's thread leaves the notch: the middle of the closed lip, the right of an open panel.
     fn hook(&self) -> Pos2 {
         let side = (self.size.x / 2.0 - 58.0).max(0.0) * ease(self.reveal);
@@ -631,15 +701,15 @@ impl App {
             match t {
                 Toast::Volume { level, muted } => {
                     icon(&p, Pos2::new(inner.left() + 6.0, r.center().y), 7.0, if *muted { Icon::Mute } else { Icon::Speaker }, SHELL);
-                    let v = glide(ui.ctx(), egui::Id::new("loud"), if *muted { 0.0 } else { *level }, 24.0);
+                    let v = swing(ui.ctx(), egui::Id::new("loud"), if *muted { 0.0 } else { *level }, 24.0).clamp(0.0, 1.0);
                     bar(ui, Rect::from_min_max(Pos2::new(inner.left() + 24.0, r.center().y - 3.0), Pos2::new(inner.right() - 40.0, r.center().y + 3.0)), v, GOLD);
-                    line(ui, inner.right_center(), Align2::RIGHT_CENTER, &if *muted { "Tắt".into() } else { format!("{:.0}%", level * 100.0) }, strong(13.0), SHELL, 44.0);
+                    line(ui, inner.right_center(), Align2::RIGHT_CENTER, &if *muted { "Tắt".into() } else { format!("{:.0}%", v * 100.0) }, strong(13.0), SHELL, 44.0);
                 }
                 Toast::Brightness(b) => {
                     let used = line(ui, inner.left_center(), Align2::LEFT_CENTER, "Độ sáng", plain(13.0), DIM, 80.0);
-                    let v = glide(ui.ctx(), egui::Id::new("bright"), *b, 24.0);
+                    let v = swing(ui.ctx(), egui::Id::new("bright"), *b, 24.0).clamp(0.0, 1.0);
                     bar(ui, Rect::from_min_max(Pos2::new(inner.left() + used + 12.0, r.center().y - 3.0), Pos2::new(inner.right() - 40.0, r.center().y + 3.0)), v, GOLD);
-                    line(ui, inner.right_center(), Align2::RIGHT_CENTER, &format!("{:.0}%", b * 100.0), strong(13.0), SHELL, 44.0);
+                    line(ui, inner.right_center(), Align2::RIGHT_CENTER, &format!("{:.0}%", v * 100.0), strong(13.0), SHELL, 44.0);
                 }
                 Toast::Info { title, detail } | Toast::Alarm { title, detail } => {
                     let alarm = matches!(t, Toast::Alarm { .. });
@@ -729,6 +799,7 @@ impl App {
     }
 
     fn draw_open(&mut self, ui: &mut Ui, now: f64, frame: &eframe::Frame) {
+        self.perches.borrow_mut().clear();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             for t in self.set.shown().collect::<Vec<_>>() {
@@ -804,6 +875,10 @@ fn steady(beat: &mut f32, dt: f32) -> f32 {
     // Drifts there within a dozen frames if this is the new normal.
     *beat += (dt.clamp(0.002, 0.034) - *beat) * 0.2;
     dt
+}
+
+fn body_of(cx: f32, size: Vec2) -> Rect {
+    Rect::from_min_size(Pos2::new(cx - size.x / 2.0, 0.0), size)
 }
 
 /// Adds a bay under the notch outline for the pet to hang in.
@@ -940,7 +1015,7 @@ impl eframe::App for App {
             let mouse = i.pointer.hover_pos().or(real.filter(|_| touched)).map(|p| real.unwrap_or(p));
             let body = Rect::from_min_size(Pos2::new(cx - self.size.x / 2.0, 0.0), self.size).expand(1.0);
             let files: Vec<PathBuf> = i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect();
-            let on_pet = self.open && self.pet.out > 0.5 && mouse.is_some_and(|p| p.distance(self.pet.pos) < 26.0);
+            let on_pet = self.open && self.pet.out > 0.5 && !self.pet.flying() && mouse.is_some_and(|p| p.distance(self.pet.pos) < 26.0);
             (on_pet || mouse.is_some_and(|p| body.contains(p)), files, !i.raw.hovered_files.is_empty(), i.pointer.any_pressed(), i.stable_dt.min(0.05))
         });
         let dt = steady(&mut self.beat, dt);
@@ -1059,14 +1134,21 @@ impl eframe::App for App {
             let round = |h: f32| egui::remap_clamp(h, 24.0..=140.0, 10.0..=22.0).min(h * 0.6);
             let flare = FLARE.min(s.y * 0.4);
             let hook = self.hook();
+            self.pet_whims(ctx, now, alarm || hidden, body_of(cx, self.panel()));
+            if now >= self.trim_at && !self.open && !moving && self.toast.is_none() && !self.playing() && self.pet.out == 0.0 && self.demo.is_none() {
+                platform::trim();
+                // Drawing the tabs again, unseen, fetches back what opening will need.
+                (self.trim_at, self.warm) = (now + 1800.0, 0);
+                ctx.request_repaint();
+            }
             // An alarm brings the pet out even while the notch is closed, unless it is hidden for good.
             let show = match self.set.pet {
                 PetWhen::Never => false,
-                PetWhen::Open => self.open || alarm || self.pet.greeting(now),
+                PetWhen::Open => self.open || alarm || self.pet.greeting(now) || self.pet.visiting(now),
                 PetWhen::Always => true,
             } && !hidden;
             let mut grab = None;
-            if self.pet.out > 0.6 {
+            if self.pet.out > 0.6 && !self.pet.flying() {
                 let r = ui.interact(Rect::from_center_size(self.pet.pos, vec2(34.0, 34.0)), egui::Id::new("pet"), egui::Sense::click_and_drag());
                 if r.clicked() {
                     self.pet.delight(now);
@@ -1078,14 +1160,16 @@ impl eframe::App for App {
                     ctx.set_cursor_icon(if r.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
                 }
             }
-            if self.open || self.playing() || self.pet.greeting(now) {
+            if self.open || self.playing() || self.pet.greeting(now) || self.pet.visiting(now) {
                 self.pet_seen = now;
             }
             if show || self.pet.out > 0.0 {
                 let (mood, mouse) = (self.mood(now), real.or(ctx.input(|i| i.pointer.hover_pos())));
                 self.pet.step(dt, now, hook, show, mood, mouse, grab);
-                // Drawn first, so it slides out from behind the notch.
-                self.pet.draw(ui.painter(), hook, now);
+                // Drawn first, so it slides out from behind the notch. In flight it passes in front.
+                if !self.pet.flying() {
+                    self.pet.draw(ui.painter(), hook, now);
+                }
             }
             let pet = (show || self.pet.out > 0.0).then_some(hook.x);
             // Recutting the window every frame makes it judder. While moving, one hole big enough for
@@ -1154,8 +1238,11 @@ impl eframe::App for App {
                 c.set_clip_rect(clip);
                 egui::Image::new(&a.1).corner_radius((r.width() * 0.09).max(4.0) as u8).paint_at(&c, r);
             }
+            if self.pet.flying() {
+                self.pet.draw(ui.painter(), hook, now);
+            }
             // Pinned open with the mouse elsewhere, only the pet stirs.
-            self.quick = self.open && (!self.pinned || touched) || moving || now - self.ticker.since < 0.4 || now - self.line_at < 0.5 || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.toast.is_some() && !self.guiding || self.gone.is_some() || self.pet_held || self.pet.greeting(now)
+            self.quick = self.open && (!self.pinned || touched) || moving || now - self.ticker.since < 0.4 || now - self.line_at < 0.5 || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.toast.is_some() && !self.guiding || self.gone.is_some() || self.pet_held || self.pet.greeting(now) || self.pet.visiting(now) || self.pet.flying()
                 || ctx.input(|i| i.pointer.any_down() || i.pointer.is_moving() || i.smooth_scroll_delta != Vec2::ZERO);
             self.flowing = moving || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.gone.is_some();
             if self.flowing {
@@ -1199,6 +1286,9 @@ impl App {
             let pos = l.sung();
             let next = l.lyrics.get(lrc::current(&l.lyrics, pos).map_or(0, |i| i + 1)).map_or(9.0, |n| (n.at - pos).max(0.0));
             wait = wait.min(if self.open { next.clamp(0.004, 0.1) } else { 0.0 });
+        }
+        if self.set.pet_visits && self.set.pet != PetWhen::Never && !self.open {
+            wait = wait.min((self.visit_at - now).max(0.05));
         }
         if self.pet.out > 0.0 && !hidden {
             wait = wait.min(if !self.open && self.pet.resting() && now - self.pet_seen > 14.0 { 0.07 } else { 0.0 });

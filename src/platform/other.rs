@@ -24,4 +24,5 @@ pub fn protect(b: &[u8]) -> Option<Vec<u8>> { Some(b.to_vec()) }
 pub fn unprotect(b: &[u8]) -> Option<Vec<u8>> { Some(b.to_vec()) }
 pub fn copy_files(_: &[PathBuf]) -> bool { false }
 pub fn clipboard_text() -> Option<String> { None }
+pub fn trim() {}
 pub fn monitors() -> usize { 1 }

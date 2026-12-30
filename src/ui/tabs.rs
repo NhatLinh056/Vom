@@ -457,6 +457,9 @@ impl App {
             for i in order {
                 let t = &self.data.tasks[i];
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, 22.0), Sense::click());
+                if ui.clip_rect().contains_rect(r) {
+                    self.perches.borrow_mut().push(r);
+                }
                 let late = t.late(wall);
                 if late {
                     ui.painter().rect_filled(r.shrink2(vec2(0.0, 1.0)), 7, RED.gamma_multiply(0.16));
@@ -898,7 +901,7 @@ impl App {
             ui.columns(2, |c| {
                 let ui = &mut c[0];
                 let s = &mut self.set;
-                for (v, t) in [(&mut s.open_on_hover, "Rê chuột vào là mở"), (&mut s.hide_on_fullscreen, "Ẩn khi có app toàn màn hình"), (&mut s.popups, "Hiện âm lượng, sạc, tai nghe"), (&mut s.privacy_dots, "Chấm báo micro và camera"), (&mut s.lyrics, "Tìm lời bài hát trên LRCLIB"), (&mut s.lyrics_in_notch, "Hiện câu đang hát trên notch"), (&mut s.music_in_notch, "Hiện nhạc khi notch thu nhỏ")] {
+                for (v, t) in [(&mut s.open_on_hover, "Rê chuột vào là mở"), (&mut s.hide_on_fullscreen, "Ẩn khi có app toàn màn hình"), (&mut s.popups, "Hiện âm lượng, sạc, tai nghe"), (&mut s.privacy_dots, "Chấm báo micro và camera"), (&mut s.lyrics, "Tìm lời bài hát trên LRCLIB"), (&mut s.lyrics_in_notch, "Hiện câu đang hát trên notch"), (&mut s.music_in_notch, "Hiện nhạc khi notch thu nhỏ"), (&mut s.pet_visits, "Đóm thỉnh thoảng ghé chơi")] {
                     dirty |= switch(ui, v, t);
                 }
                 if switch(ui, &mut s.autostart, "Chạy cùng Windows") {
