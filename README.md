@@ -77,7 +77,7 @@ Việc cần làm, cài đặt và kệ file chỉ nằm trên máy, ở `%APPDA
 | GitHub | Tìm và tải bản mới | Không gửi gì về người dùng. Tắt được |
 
 **Có nặng máy không?**
-Khoảng 37 MB RAM, đo lúc vừa mở trên Windows.
+Lúc notch nghỉ, Task Manager trên một laptop Windows ghi 0% CPU và khoảng 7 MB RAM. Tính cả phần bộ nhớ dùng chung với Windows thì khoảng 37 MB lúc vừa mở.
 
 **Sao không thấy pin tai nghe?**
 Vòm lấy số pin từ Windows. Tai nghe nào Windows không biết pin thì Vòm cũng không biết.
