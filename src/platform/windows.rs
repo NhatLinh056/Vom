@@ -8,12 +8,12 @@ use windows::{
     Media::{Control::{GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager, GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status}},
     Storage::Streams::DataReader,
     Win32::{
-        Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
+        Devices::FunctionDiscovery::{PKEY_Device_ContainerId, PKEY_Device_FriendlyName},
         Foundation::*,
         Graphics::{Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO}, Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput}, Gdi::*},
         Media::Audio::{eConsole, eRender, Endpoints::{IAudioEndpointVolume, IAudioMeterInformation, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE, AUDIO_VOLUME_NOTIFICATION_DATA},
         Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
-        System::{LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32}, Com::{StructuredStorage::PROPVARIANT, *}, Variant::VT_LPWSTR, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::{CF_HDROP, CF_UNICODETEXT}, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2}, Performance::{QueryPerformanceCounter, QueryPerformanceFrequency}, SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS}, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetProcessWorkingSetSize, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
+        System::{LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32}, Com::{StructuredStorage::PROPVARIANT, *}, Variant::{VT_CLSID, VT_LPWSTR}, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::{CF_HDROP, CF_UNICODETEXT}, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2}, Performance::{QueryPerformanceCounter, QueryPerformanceFrequency}, SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS}, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetProcessWorkingSetSize, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
         UI::{HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_OEM_3}, Shell::{SHQueryUserNotificationState, DROPFILES, QUNS_RUNNING_D3D_FULL_SCREEN}, WindowsAndMessaging::*},
     },
 };
@@ -384,6 +384,10 @@ pub fn start(hub: &Hub, rx: mpsc::Receiver<MediaCmd>, audio: mpsc::Receiver<Audi
     hub.go(move |h| audio_loop(h, audio));
     hub.go(slow_loop);
     hub.go(hotkey_loop);
+    hub.go(|h| loop {
+        let _ = super::files::watch(&h);
+        sleep(Duration::from_secs(60));
+    });
     watch_power(hub);
     hub.go(|h| {
         // Machines without a built-in screen have nothing to say here, so ask again only now and then.
@@ -643,7 +647,12 @@ fn output(en: &IMMDeviceEnumerator, h: &Hub, cur: Option<&Output>) -> Res<Option
         if cur.is_some_and(|c| c.id == id) {
             return Ok(None);
         }
-        let name = text(&dev.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?);
+        let store = dev.OpenPropertyStore(STGM_READ)?;
+        let name = text(&store.GetValue(&PKEY_Device_FriendlyName)?);
+        h.lock().output_in = store.GetValue(&PKEY_Device_ContainerId).ok().and_then(|p| {
+            let v = &p.Anonymous.Anonymous;
+            (v.vt == VT_CLSID && !v.Anonymous.puuid.is_null()).then(|| (*v.Anonymous.puuid).to_u128())
+        });
         let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None)?;
         let ear: IAudioEndpointVolumeCallback = Listener(h.clone()).into();
         let _ = vol.RegisterControlChangeNotify(&ear);
@@ -736,6 +745,7 @@ fn slow_loop(h: Hub) {
     let (tx, nudge) = mpsc::channel();
     let _ = CHARGER.set(tx);
     let mut was_on = false;
+    let mut ears = super::headset::Watch::default();
     loop {
         let full = fullscreen();
         let now = monitor_list();
@@ -770,6 +780,24 @@ fn slow_loop(h: Hub) {
             let mut l = h.lock();
             wake |= l.fullscreen != full;
             l.fullscreen = full;
+        }
+        let (device, output) = { let l = h.lock(); (l.output_in, l.output.clone()) };
+        if let Some(n) = ears.step(device.map(GUID::from_u128), &output) {
+            use super::headset::News::*;
+            let mut l = h.lock();
+            let was = l.headset;
+            match n {
+                Level(b) => l.headset = b,
+                Connected(b) => {
+                    l.headset = Some(b);
+                    l.toast(Toast::Info { title: format!("Pin tai nghe {b}%"), detail: output });
+                }
+                Low(b) => {
+                    l.headset = Some(b);
+                    l.toast(Toast::Alarm { title: "Pin tai nghe yếu".into(), detail: format!("Còn {b}%, sạc đi nhé") });
+                }
+            }
+            wake |= l.headset != was;
         }
         if wake {
             h.ctx.request_repaint();
@@ -959,6 +987,25 @@ pub fn set_autostart(on: bool) -> bool {
     } else {
         k.delete_value("Vom").is_ok() || k.get_raw_value("Vom").is_err()
     }
+}
+
+pub use super::files::show as show_file;
+
+/// Whether this copy starts with Windows, for a copy that was put here by the installer. The installer
+/// asks about that too, and keeps the version shown in Windows' list of apps, which updates have to follow.
+pub fn installed() -> Option<bool> {
+    use winreg::{enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE}, RegKey};
+    let me = std::env::current_exe().ok()?;
+    let me = me.to_string_lossy();
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let k = user.open_subkey_with_flags("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vom", KEY_READ | KEY_SET_VALUE).ok()?;
+    let dir: String = k.get_value("InstallLocation").ok()?;
+    if !me.to_lowercase().starts_with(&dir.to_lowercase()) {
+        return None;
+    }
+    let _ = k.set_value("DisplayVersion", &env!("CARGO_PKG_VERSION"));
+    let run: String = user.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run").and_then(|r| r.get_value("Vom")).unwrap_or_default();
+    Some(run.trim_matches('"').eq_ignore_ascii_case(&me))
 }
 
 pub fn beep() {

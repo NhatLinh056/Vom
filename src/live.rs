@@ -45,6 +45,8 @@ pub enum Toast {
     Brightness(f32),
     Info { title: String, detail: String },
     Alarm { title: String, detail: String },
+    /// A download finished, and how many others did while this waited to be shown.
+    File { path: std::path::PathBuf, size: String, more: usize },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -90,6 +92,11 @@ pub struct Live {
     pub refused: Option<Instant>,
     pub muted: bool,
     pub output: String,
+    /// What Windows files the output device under, and how full it is if it is a headset that says so.
+    pub output_in: Option<u128>,
+    pub headset: Option<u8>,
+    pub update: crate::update::Update,
+    pub want_updates: bool,
     pub power: Option<Power>,
     pub mic: Vec<String>,
     pub cam: Vec<String>,
@@ -229,6 +236,10 @@ impl Live {
         // A volume drag sends dozens: only the latest matters.
         let same = |a: &Toast| std::mem::discriminant(a) == std::mem::discriminant(&t) && matches!(t, Toast::Volume { .. } | Toast::Brightness(_));
         self.toasts.retain(|x| !same(x));
+        if let (Toast::File { path, size, .. }, Some(Toast::File { path: p, size: s, more })) = (&t, self.toasts.iter_mut().find(|x| matches!(x, Toast::File { .. }))) {
+            (*p, *s, *more) = (path.clone(), size.clone(), *more + 1);
+            return;
+        }
         self.toasts.push_back(t);
     }
 }
@@ -263,6 +274,7 @@ impl Hub {
 
     pub fn start(&self, rx: (mpsc::Receiver<MediaCmd>, mpsc::Receiver<AudioCmd>)) {
         platform::start(self, rx.0, rx.1);
+        self.go(crate::update::watch);
     }
 
     pub fn song_changed(&self) {

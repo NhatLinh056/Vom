@@ -1,5 +1,6 @@
 //! Pure logic, no OS or UI: everything here is unit-tested.
 pub mod clock;
+pub mod downloads;
 pub mod ics;
 pub mod lrc;
 pub mod lunar;

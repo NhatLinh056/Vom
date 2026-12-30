@@ -6,6 +6,7 @@ mod net;
 mod platform;
 mod store;
 mod ui;
+mod update;
 
 fn main() -> eframe::Result {
     // `vom --shot DIR` draws every screen with made-up data and saves pictures of them.

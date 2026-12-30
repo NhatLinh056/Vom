@@ -3,7 +3,7 @@ mod probe;
 mod pet;
 mod tabs;
 
-use crate::{google::Account, core::{lrc, timer::{Mode, Timer}}, live::{Hub, Media, Power, Toast}, platform, store::{self, Data, PetWhen, Settings, Tab}};
+use crate::{google::Account, core::{lrc, timer::{Mode, Timer}}, live::{Hub, Media, Power, Toast}, platform, store::{self, Data, PetWhen, Settings, Tab}, update::{self, Update}};
 use chrono::{Local, Timelike};
 use egui::{vec2, Align2, Color32, Context, Event, Key, Pos2, Rect, TextureHandle, Ui, Vec2};
 use pet::{Mood, Pet};
@@ -99,6 +99,9 @@ pub struct App {
     /// Megabytes of RAM in use, and when that was asked.
     ram: (f64, f64),
     away: bool,
+    /// Since when nothing has been going on, and whether the new version has been started.
+    calm_at: f64,
+    renewed: bool,
     /// Rows in sight that it can fly between.
     perches: std::cell::RefCell<Vec<Rect>>,
     pet_seen: f64,
@@ -220,6 +223,8 @@ impl App {
             card: if card.starts_with("d3d") { "Direct3D" } else { "OpenGL" },
             ram: (0.0, -9.0),
             away: false,
+            calm_at: 0.0,
+            renewed: false,
             perches: Default::default(),
             pet_seen: 0.0,
             greet_at: None,
@@ -266,7 +271,19 @@ impl App {
                     app.hub.google_start(std::sync::Arc::new(Account::new(Default::default(), app.set.google_id.clone(), secret, t)));
                 }
                 app.greet_at = Some(2.0);
-                // Each version is a new file; the start-up entry has to point at the one in use.
+                // The installer asked whether to start with Windows; its answer counts.
+                if let Some(on) = platform::installed().filter(|on| *on != app.set.autostart) {
+                    app.set.autostart = on;
+                    app.set_dirty = true;
+                }
+                if app.set.version != update::VERSION {
+                    if update::newer(update::VERSION, &app.set.version) {
+                        app.hub.lock().toast(Toast::Info { title: format!("Vòm đã lên bản {}", short(update::VERSION)), detail: String::new() });
+                    }
+                    app.set.version = update::VERSION.into();
+                    app.set_dirty = true;
+                }
+                // Each version may be a new file; the start-up entry has to point at the one in use.
                 if app.set.autostart {
                     platform::set_autostart(true);
                 }
@@ -305,7 +322,8 @@ impl App {
     }
 
     fn push_prefs(&self) {
-        self.hub.lock().want_lyrics = self.set.lyrics;
+        let mut l = self.hub.lock();
+        (l.want_lyrics, l.want_updates) = (self.set.lyrics, self.set.auto_update);
     }
 
     pub fn touch(&mut self, now: f64) {
@@ -455,7 +473,7 @@ impl App {
         let mut l = self.hub.lock();
         // Someone turning a knob is looking for it now, so only an alarm may stand in the way.
         if self.away {
-            l.toasts.retain(|t| matches!(t, Toast::Alarm { .. }));
+            l.toasts.retain(|t| matches!(t, Toast::Alarm { .. } | Toast::File { .. }));
             return;
         }
         let live = self.toast.as_ref().is_some_and(|t| !matches!(t.0, Toast::Alarm { .. }));
@@ -463,9 +481,10 @@ impl App {
         if self.toast.is_none() || (live && newer) {
             while let Some(t) = l.toasts.pop_front() {
                 let alarm = matches!(t, Toast::Alarm { .. });
-                if alarm || self.set.popups {
+                let file = matches!(t, Toast::File { .. });
+                if alarm || if file { self.set.downloads } else { self.set.popups } {
                     self.guiding = false;
-                    self.toast = Some((t, now + if alarm { 7.0 } else { 2.2 }));
+                    self.toast = Some((t, now + if alarm { 7.0 } else if file { 5.0 } else { 2.2 }));
                     break;
                 }
             }
@@ -537,6 +556,17 @@ impl App {
             }
             self.cal_new = true;
             self.sync_calendar(now);
+        }
+    }
+
+    /// A new version is in place: start it at a moment when nobody would notice.
+    fn renew(&mut self, now: f64, busy: bool) {
+        let calm = !busy && !self.open && self.toast.is_none() && self.timer.is_none() && !self.playing() && !self.pet.greeting(now) && !self.pet.visiting(now) && self.data_dirty.is_none();
+        if !calm || self.renewed || self.demo.is_some() || !self.set.auto_update || !matches!(self.hub.lock().update, Update::Ready(_)) {
+            self.calm_at = now;
+        } else if now - self.calm_at > 5.0 {
+            self.renewed = true;
+            update::restart();
         }
     }
 
@@ -747,6 +777,7 @@ impl App {
             Some((Toast::Brightness(_), _)) => 2,
             Some((Toast::Info { .. }, _)) => 3,
             Some((Toast::Alarm { .. }, _)) => 4,
+            Some((Toast::File { .. }, _)) => 10,
             None if self.timer.is_some() => 5,
             None if self.playing_shown() => if lyric { 6 } else { 7 },
             None if self.late_face().is_some() => 8,
@@ -771,6 +802,10 @@ impl App {
 
     fn draw_toast(&self, ui: &mut Ui, r: Rect, t: &Toast) {
         let p = ui.painter().clone();
+        let words = match t {
+            Toast::File { path, size, more } => Some(file_words(path, size, *more)),
+            _ => None,
+        };
             let inner = r.shrink2(vec2(18.0, 0.0));
             match t {
                 Toast::Volume { level, muted } => {
@@ -784,6 +819,11 @@ impl App {
                     let v = swing(ui.ctx(), egui::Id::new("bright"), *b, 24.0).clamp(0.0, 1.0);
                     bar(ui, Rect::from_min_max(Pos2::new(inner.left() + used + 12.0, r.center().y - 3.0), Pos2::new(inner.right() - 40.0, r.center().y + 3.0)), v, GOLD);
                     line(ui, inner.right_center(), Align2::RIGHT_CENTER, &format!("{:.0}%", v * 100.0), strong(13.0), SHELL, 44.0);
+                }
+                Toast::File { .. } => {
+                    let (title, detail) = words.unwrap_or_default();
+                    line(ui, Pos2::new(r.center().x, r.top() + 13.0), Align2::CENTER_CENTER, &title, strong(12.5), GOLD, inner.width());
+                    line(ui, Pos2::new(r.center().x, r.top() + 29.0), Align2::CENTER_CENTER, &detail, plain(11.5), SHELL, inner.width());
                 }
                 Toast::Info { title, detail } | Toast::Alarm { title, detail } => {
                     let alarm = matches!(t, Toast::Alarm { .. });
@@ -912,6 +952,14 @@ impl App {
                     ui.add_space(3.0);
                     ui.label(egui::RichText::new(format!("{}%", b.percent)).font(plain(11.0)).color(c));
                 }
+                if let Some(b) = l.headset {
+                    let c = if b <= 20 { RED } else { DIM };
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(format!("{b}%")).font(plain(11.0)).color(c)).on_hover_text(format!("Pin {}", l.output));
+                    ui.add_space(3.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(12.0, 22.0), egui::Sense::hover());
+                    icon(ui.painter(), r.center(), 6.0, Icon::Ears, c);
+                }
             });
         });
         // Rolling the wheel over the strip walks through the tabs.
@@ -1026,8 +1074,25 @@ impl Ticker {
     }
 }
 
+/// What a finished download says. A long name loses its middle, never the ending that tells what it is.
+fn file_words(path: &std::path::Path, size: &str, more: usize) -> (String, String) {
+    let name: Vec<char> = path.file_name().unwrap_or_default().to_string_lossy().chars().collect();
+    let name: String = if name.len() > 40 { name[..26].iter().chain(['…'].iter()).chain(&name[name.len() - 12..]).collect() } else { name.iter().collect() };
+    let title = if more > 0 { format!("Đã tải xong {} file, bấm để xem", more + 1) } else { "Đã tải xong, bấm để xem".into() };
+    (title, format!("{name}, {size}"))
+}
+
+/// "1.7" for "1.7.0".
+pub fn short(v: &str) -> &str {
+    v.strip_suffix(".0").unwrap_or(v)
+}
+
 /// Wide enough for the words, within reason.
 fn toast_size(ui: &Ui, t: &Toast) -> Vec2 {
+    if let Toast::File { path, size, more } = t {
+        let (title, detail) = file_words(path, size, *more);
+        return toast_size(ui, &Toast::Info { title, detail });
+    }
     match t {
         Toast::Info { title, detail } | Toast::Alarm { title, detail } if !detail.is_empty() => {
             let w = ui.fonts(|f| f.layout_no_wrap(title.clone(), strong(12.5), SHELL).size().x.max(f.layout_no_wrap(detail.clone(), plain(11.5), SHELL).size().x));
@@ -1169,7 +1234,17 @@ impl App {
         let held = self.open && ctx.input(|i| i.pointer.any_down());
         let want = hovering || dragging || self.pinned || typing || held;
         if self.demo.is_none() {
-            if self.open != want && (want == false || self.set.open_on_hover) {
+            // A press on "downloaded" shows the file, so the notch must not open under the cursor.
+            let file = match &self.toast {
+                Some((Toast::File { path, .. }, _)) if !self.open => Some(path.clone()),
+                _ => None,
+            };
+            if let Some(path) = file.as_ref().filter(|_| hovering && pressed) {
+                platform::show_file(path);
+                self.toast = None;
+            } else if file.is_some() && !dragging {
+                self.edge_since = None;
+            } else if self.open != want && (want == false || self.set.open_on_hover) {
                 let since = *self.edge_since.get_or_insert(now);
                 if now - since >= if want { 0.07 } else { 0.35 } {
                     if want && !dragging {
@@ -1182,7 +1257,7 @@ impl App {
             } else {
                 self.edge_since = None;
             }
-            if hovering && pressed && !self.open {
+            if hovering && pressed && !self.open && file.is_none() {
                 self.face_tasks();
                 self.open = true;
             }
@@ -1216,7 +1291,7 @@ impl App {
         let away = full && self.set.hide_on_fullscreen;
         if away && !self.away {
             (self.open, self.pinned, self.resting, self.warm) = (false, false, true, 0);
-            if let Some((t @ Toast::Alarm { .. }, _)) = self.toast.take() {
+            if let Some((t @ (Toast::Alarm { .. } | Toast::File { .. }), _)) = self.toast.take() {
                 self.hub.lock().toasts.push_front(t);
             }
         }
@@ -1275,6 +1350,7 @@ impl App {
                 (self.tidy_at, self.resting, self.warm) = (None, true, 0);
                 ctx.request_repaint();
             }
+            self.renew(now, hidden || full || moving || alarm);
             // An alarm brings the pet out even while the notch is closed, unless it is hidden for good.
             let show = match self.set.pet {
                 PetWhen::Never => false,
@@ -1330,7 +1406,7 @@ impl App {
             let body = Rect::from_min_size(Pos2::new(cx - s.x / 2.0, 0.0), s);
             let clip = ui.clip_rect().intersect(body);
             let still = !moving && self.reveal == 0.0 && now - self.face.1 > 0.5;
-            self.words_at = (still && !hidden && matches!(self.toast, Some((Toast::Info { .. } | Toast::Alarm { .. }, _)))).then_some(body);
+            self.words_at = (still && !hidden && matches!(self.toast, Some((Toast::Info { .. } | Toast::Alarm { .. } | Toast::File { .. }, _)))).then_some(body);
             let shown = ease((self.reveal - 0.2) / 0.8);
             self.cover_at.set(None);
             if self.reveal > 0.2 {
@@ -1434,6 +1510,9 @@ impl App {
         if let Some(t) = self.save_at {
             wait = wait.min((t - now).max(0.02));
         }
+        if self.set.auto_update && !self.renewed && matches!(l.update, Update::Ready(_)) {
+            wait = wait.min(3.0);
+        }
         if let Some(t) = self.tidy_at {
             wait = wait.min((t - now).max(1.0));
         }
@@ -1457,10 +1536,10 @@ struct Demo {
     asked: bool,
 }
 
-const SHOTS: [(&str, Option<Tab>); 20] = [
+const SHOTS: [(&str, Option<Tab>); 21] = [
     ("01-ranh", None), ("02-loi-nhac", None), ("03-am-luong", None), ("04-hen-gio", None),
     ("05-nha", Some(Tab::Home)), ("06-nhac", Some(Tab::Music)), ("07-hom-nay", Some(Tab::Today)), ("08-hen-gio", Some(Tab::Timer)),
-    ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)), ("13-them-lich", Some(Tab::Today)), ("14-an-loi", Some(Tab::Music)), ("15-viec-tre", None), ("16-viec-tre-khi-nghe-nhac", None), ("17-viec-tre-hom-nay", Some(Tab::Today)), ("18-noi-lich", Some(Tab::Settings)), ("19-da-noi", Some(Tab::Settings)), ("20-an-nhac", None),
+    ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)), ("13-them-lich", Some(Tab::Today)), ("14-an-loi", Some(Tab::Music)), ("15-viec-tre", None), ("16-viec-tre-khi-nghe-nhac", None), ("17-viec-tre-hom-nay", Some(Tab::Today)), ("18-noi-lich", Some(Tab::Settings)), ("19-da-noi", Some(Tab::Settings)), ("20-an-nhac", None), ("21-tai-xong", None),
 ];
 
 impl Demo {
@@ -1483,7 +1562,7 @@ impl Demo {
         l.media = Some(Media { title: "Tên bài hát mẫu hơi dài thôi".into(), artist: "Nghệ sĩ mẫu".into(), app: "Demo".into(), playing: true, dur: 214.0, can_seek: true });
         (l.pos, l.pos_at) = (62.0, Some(std::time::Instant::now()));
         l.lyrics = (0..30).map(|i| lrc::Line { at: i as f64 * 12.0, text: if i % 3 == 0 { format!("Dòng lời mẫu số {} viết dài hẳn ra để xem câu dài có hiện đủ chữ hay không", i + 1) } else { format!("Dòng lời mẫu số {}", i + 1) } }).collect();
-        (l.volume, l.output) = (0.62, "Loa máy tính".into());
+        (l.volume, l.output, l.headset) = (0.62, "Tai nghe mẫu".into(), Some(80));
         let ev = |d: i64, h: u32, m: u32, len: i64, title: &str, all_day: bool| {
             let start = (day + chrono::Duration::days(d)).and_hms_opt(h, m, 0).unwrap();
             crate::core::ics::Event { title: title.into(), place: String::new(), start, end: start + chrono::Duration::minutes(len), all_day, link: String::new() }
@@ -1542,6 +1621,9 @@ impl App {
             }
             self.set.pet = if d.step < 4 { PetWhen::Never } else { PetWhen::Always };
             self.toast = (d.step == 2).then_some((Toast::Volume { level: 0.62, muted: false }, now + 99.0));
+            if d.step == 20 {
+                self.toast = Some((Toast::File { path: "/tmp/Tài liệu ôn thi cuối kỳ môn Kinh tế vi mô bản đầy đủ (1).pdf".into(), size: "24 MB".into(), more: 2 }, now + 99.0));
+            }
             self.timer = (d.step == 3 || d.step == 7).then(|| Timer::start(Mode::Focus, 1500.0, now - 517.0));
         }
         if d.step == 11 {

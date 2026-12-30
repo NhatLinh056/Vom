@@ -323,6 +323,7 @@ pub enum Icon {
     Lines,
     Eye,
     EyeOff,
+    Ears,
 }
 
 pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
@@ -395,6 +396,12 @@ pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
             p.circle_filled(c, 0.26 * s, col);
             if i == Icon::EyeOff {
                 path(&[(-0.75, 0.75), (0.75, -0.75)], false);
+            }
+        }
+        Icon::Ears => {
+            p.line((0..=10).map(|k| { let a = std::f32::consts::PI * (1.0 + k as f32 / 10.0); c + vec2(a.cos() * 0.75, a.sin() * 0.8 + 0.1) * s }).collect(), st);
+            for x in [-0.68, 0.68] {
+                p.rect_filled(Rect::from_center_size(c + vec2(x, 0.42) * s, vec2(0.42, 0.7) * s), CornerRadius::same(1), col);
             }
         }
         Icon::Speaker | Icon::Mute => {

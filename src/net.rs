@@ -143,6 +143,20 @@ pub fn sky(code: u32) -> &'static str {
     }
 }
 
+pub fn json(url: &str) -> R<Value> {
+    get(url, &[])
+}
+
+/// A whole file, up to 80 MB. A cut-off one is caught by whoever checks its sum.
+pub fn file(url: &str) -> R<Vec<u8>> {
+    use std::io::Read;
+    // A slow line may need longer than the usual limit for a request.
+    let r = agent().get(url).timeout(Duration::from_secs(900)).call().map_err(why)?;
+    let mut v = vec![];
+    r.into_reader().take(80 << 20).read_to_end(&mut v).map_err(|_| "Tải bị ngắt giữa chừng.".to_string())?;
+    Ok(v)
+}
+
 /// The text of a calendar feed.
 pub fn calendar(url: &str) -> R<String> {
     use std::io::Read;

@@ -1,5 +1,5 @@
-use super::{icon_of, name_of, style::*, App};
-use crate::{core::{lunar, task_text, timer::{Mode, Timer}}, google, live::{AudioCmd, MediaCmd, Toast}, net, platform, store::{self, PetWhen, Tab, Task}};
+use super::{icon_of, name_of, short, style::*, App};
+use crate::{core::{lunar, task_text, timer::{Mode, Timer}}, google, live::{AudioCmd, MediaCmd, Toast}, net, platform, store::{self, PetWhen, Tab, Task}, update::{self, Update}};
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, Key, Layout, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2};
 use std::path::PathBuf;
@@ -902,7 +902,7 @@ impl App {
             ui.columns(2, |c| {
                 let ui = &mut c[0];
                 let s = &mut self.set;
-                for (v, t) in [(&mut s.open_on_hover, "Rê chuột vào là mở"), (&mut s.hide_on_fullscreen, "Ẩn khi có app toàn màn hình"), (&mut s.popups, "Hiện âm lượng, sạc, tai nghe"), (&mut s.privacy_dots, "Chấm báo micro và camera"), (&mut s.lyrics, "Tìm lời bài hát trên LRCLIB"), (&mut s.lyrics_in_notch, "Hiện câu đang hát trên notch"), (&mut s.music_in_notch, "Hiện nhạc khi notch thu nhỏ"), (&mut s.pet_visits, "Đóm thỉnh thoảng ghé chơi")] {
+                for (v, t) in [(&mut s.open_on_hover, "Rê chuột vào là mở"), (&mut s.hide_on_fullscreen, "Ẩn khi có app toàn màn hình"), (&mut s.popups, "Hiện âm lượng, sạc, tai nghe"), (&mut s.privacy_dots, "Chấm báo micro và camera"), (&mut s.lyrics, "Tìm lời bài hát trên LRCLIB"), (&mut s.lyrics_in_notch, "Hiện câu đang hát trên notch"), (&mut s.music_in_notch, "Hiện nhạc khi notch thu nhỏ"), (&mut s.pet_visits, "Đóm thỉnh thoảng ghé chơi"), (&mut s.downloads, "Báo khi tải file xong"), (&mut s.auto_update, "Tự cập nhật bản mới")] {
                     dirty |= switch(ui, v, t);
                 }
                 if switch(ui, &mut s.autostart, "Chạy cùng Windows") {
@@ -948,7 +948,23 @@ impl App {
                 self.ram = (crate::platform::memory().0, now);
             }
             note(ui, &format!("Vòm {}, vẽ bằng {}, đang dùng {:.0} MB RAM.", env!("CARGO_PKG_VERSION"), self.card, self.ram.0));
+            let state = self.hub.lock().update.clone();
+            match &state {
+                Update::Unknown => {}
+                Update::Busy => { note(ui, "Đang tìm bản mới…"); }
+                Update::Latest => { note(ui, "Đây là bản mới nhất."); }
+                Update::Ready(v) => { note(ui, &format!("Bản {} đã tải xong, Vòm tự mở lại lúc rảnh.", short(v))); }
+                Update::Failed(e) => { note(ui, &format!("Chưa cập nhật được. {e}")); }
+            }
             ui.horizontal(|ui| {
+                match state {
+                    Update::Ready(_) => if ui.button("Mở lại ngay").clicked() { update::restart(); }
+                    Update::Busy => {}
+                    _ => if ui.button("Tìm bản mới").clicked() { self.hub.go(|h| update::check(&h)) }
+                }
+                if matches!(self.hub.lock().update, Update::Failed(_)) && ui.button("Trang tải").clicked() {
+                    let _ = open::that_detached(update::PAGE);
+                }
                 if ui.button("Mở thư mục dữ liệu").clicked() {
                     let _ = std::fs::create_dir_all(store::dir());
                     let _ = open::that_detached(store::dir());

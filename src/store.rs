@@ -59,6 +59,10 @@ pub struct Settings {
     pub water_every_min: u32,
     /// How often to bring up tasks whose time has passed. 0 leaves only the mark on the notch.
     pub nag_every_min: u32,
+    pub downloads: bool,
+    pub auto_update: bool,
+    /// The version that last ran here, to say so once when it changes.
+    pub version: String,
 }
 
 /// Skips tabs this version doesn't have, so one dropped tab can't cost someone all their settings.
@@ -93,6 +97,9 @@ impl Default for Settings {
             water_goal: 8,
             water_every_min: 0,
             nag_every_min: 15,
+            downloads: true,
+            auto_update: true,
+            version: String::new(),
         }
     }
 }

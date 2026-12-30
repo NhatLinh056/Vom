@@ -1,0 +1,80 @@
+name: Dựng Vòm
+
+# Mỗi lần đẩy mã: chạy test, dựng app và bộ cài, rồi cài và mở thử trên Windows thật.
+# Phát hành: tab Actions, chọn "Dựng Vòm", bấm "Run workflow". Phiên bản lấy từ Cargo.toml.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_OUTPUT"
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 nsis
+      - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cargo-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --locked
+      - run: cargo build --release --locked --target x86_64-pc-windows-gnu
+      - run: |
+          mkdir out
+          cp target/x86_64-pc-windows-gnu/release/vom.exe out/Vom.exe
+          makensis -V2 -DVERSION=${{ steps.v.outputs.version }} -DEXE=../out/Vom.exe -DOUT=../out/Vom-Setup.exe installer/vom.nsi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vom
+          path: out
+
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: vom
+          path: out
+      - shell: pwsh
+        run: ./installer/try.ps1 -Setup out/Vom-Setup.exe -Shot shot.png
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: man-hinh
+          path: shot.png
+          if-no-files-found: ignore
+
+  release:
+    needs: [build, windows]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vom
+          path: out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.build.outputs.version }}
+        run: |
+          printf '%s\n\n%s\n\n%s\n' \
+            'Tải **Vom-Setup.exe** rồi mở để cài. **Vom.exe** là bản chạy thẳng, không cần cài.' \
+            'Vòm chưa có chữ ký số nên Windows có thể hiện "Windows protected your PC": bấm **More info**, rồi **Run anyway**.' \
+            'Ai đang dùng Vòm từ bản 1.7 trở đi thì app tự lên bản mới.' > notes.md
+          gh release create "v$V" out/Vom.exe out/Vom-Setup.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Vòm $V" --notes-file notes.md

@@ -22,6 +22,8 @@ pub fn single_instance() -> bool { true }
 pub fn start(_: &Hub, _: mpsc::Receiver<MediaCmd>, _: mpsc::Receiver<AudioCmd>) {}
 pub fn set_autostart(_: bool) -> bool { true }
 pub fn beep() {}
+pub fn show_file(_: &Path) {}
+pub fn installed() -> Option<bool> { None }
 pub fn protect(b: &[u8]) -> Option<Vec<u8>> { Some(b.to_vec()) }
 pub fn unprotect(b: &[u8]) -> Option<Vec<u8>> { Some(b.to_vec()) }
 pub fn copy_files(_: &[PathBuf]) -> bool { false }
