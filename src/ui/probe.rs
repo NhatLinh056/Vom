@@ -123,7 +123,8 @@ impl Probe {
     }
 
     fn report(&self, hz: f64) -> String {
-        let mut s = format!("{}\nhz {hz:.2}\npace {}\n{}", self.about, self.pace, self.stalls);
+        let ram = crate::platform::memory();
+        let mut s = format!("{}ram {:.0} MB, own {:.0} MB\nhz {hz:.2}\npace {}\n{}", self.about, ram.0, ram.1, self.pace, self.stalls);
         for (i, w) in WAYS.iter().enumerate() {
             let f: Vec<&Frame> = self.frames.iter().filter(|f| f.way == i).collect();
             if f.is_empty() {

@@ -84,8 +84,18 @@ pub struct App {
     /// When the pet next drops by a closed notch, and next takes a turn round an open one.
     visit_at: f64,
     trip_at: f64,
-    /// When unused memory next goes back to Windows.
-    trim_at: f64,
+    /// The tab being left, with when and which way it had come in; and its last picture, fading out.
+    leaving: Option<(Tab, (f64, f32))>,
+    ghost: Vec<egui::epaint::ClippedShape>,
+    /// A full-screen program has just taken over, so memory can go back to Windows.
+    pub resting: bool,
+    /// Where a message is standing still on the closed notch, words and all.
+    pub words_at: Option<Rect>,
+    /// What draws the picture, in a word.
+    card: &'static str,
+    /// Megabytes of RAM in use, and when that was asked.
+    ram: (f64, f64),
+    away: bool,
     /// Rows in sight that it can fly between.
     perches: std::cell::RefCell<Vec<Rect>>,
     pet_seen: f64,
@@ -136,11 +146,29 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext, demo: Option<PathBuf>) -> Self {
-        install(&cc.egui_ctx, false);
-        theme(&cc.egui_ctx);
-        let (hub, rx) = Hub::new(cc.egui_ctx.clone());
-        let win = platform::Window::new(cc, &hub);
+    /// Inside eframe: away from Windows, and where the app's own way of drawing doesn't work.
+    pub fn hosted(cc: &eframe::CreationContext, demo: Option<PathBuf>) -> Self {
+        use eframe::glow::HasContext;
+        let card = cc.gl.as_ref().map_or(String::new(), |gl| [eframe::glow::RENDERER, eframe::glow::VERSION].map(|k| format!("gl {}\n", unsafe { gl.get_parameter_string(k) })).concat());
+        #[cfg(windows)]
+        let hwnd = {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            match cc.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Win32(h)) => windows::Win32::Foundation::HWND(h.hwnd.get() as _),
+                _ => Default::default(),
+            }
+        };
+        #[cfg(not(windows))]
+        let hwnd = ();
+        Self::new(&cc.egui_ctx, hwnd, &card, demo)
+    }
+
+    /// `card` says what draws the picture, for the self-test's report.
+    pub fn new(ctx: &Context, hwnd: platform::Handle, card: &str, demo: Option<PathBuf>) -> Self {
+        install(ctx, false);
+        theme(ctx);
+        let (hub, rx) = Hub::new(ctx.clone());
+        let win = platform::Window::new(hwnd, &hub);
         let mut app = Self {
             win,
             set: if demo.is_some() { Settings::default() } else { store::load::<Settings>("settings.json").tidy() },
@@ -178,9 +206,15 @@ impl App {
             verses: Default::default(),
             pet: Pet::default(),
             pet_held: false,
-            visit_at: 100.0,
+            visit_at: 3600.0,
             trip_at: f64::MAX,
-            trim_at: 20.0,
+            leaving: None,
+            ghost: vec![],
+            resting: false,
+            words_at: None,
+            card: if card.starts_with("d3d") { "Direct3D" } else { "OpenGL" },
+            ram: (0.0, -9.0),
+            away: false,
             perches: Default::default(),
             pet_seen: 0.0,
             greet_at: None,
@@ -213,7 +247,7 @@ impl App {
             demo: None,
         };
         if let Some(p) = &mut app.probe {
-            p.about = app.win.about(cc.gl.as_deref());
+            p.about = app.win.about() + card;
         }
         app.pet.shuffle(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() ^ d.as_secs() as u32));
         app.tab = app.set.shown().next().unwrap_or(Tab::Home);
@@ -241,6 +275,9 @@ impl App {
             return;
         }
         let at = |t: Tab| self.set.shown().position(|x| x == t).unwrap_or(99);
+        // The old tab is drawn once more and then fades while the new one comes in, so the notch is never empty.
+        self.leaving = (self.reveal > 0.5).then_some((self.tab, self.turn));
+        self.ghost.clear();
         self.turn = (now, if at(t) > at(self.tab) { 1.0 } else { -1.0 });
         self.tab = t;
     }
@@ -412,6 +449,10 @@ impl App {
         }
         let mut l = self.hub.lock();
         // Someone turning a knob is looking for it now, so only an alarm may stand in the way.
+        if self.away {
+            l.toasts.retain(|t| matches!(t, Toast::Alarm { .. }));
+            return;
+        }
         let live = self.toast.as_ref().is_some_and(|t| !matches!(t.0, Toast::Alarm { .. }));
         let newer = matches!(l.toasts.front(), Some(Toast::Volume { .. } | Toast::Brightness(_)));
         if self.toast.is_none() || (live && newer) {
@@ -525,11 +566,14 @@ impl App {
         }
         let calm = self.set.pet_visits && self.set.pet != PetWhen::Never && !busy && !pressed && !self.pet_held && self.toast.is_none() && !self.timer.is_some_and(|t| t.running()) && !self.hub.lock().fullscreen && !self.pet.greeting(now);
         if now >= self.visit_at {
-            if calm && !self.open {
+            // Asked again right now: a game may have started since anyone last looked.
+            let free = calm && !self.open && !platform::fullscreen();
+            if free {
                 let kind = (self.pet.rand() * pet::VISITS as f32) as u32;
                 self.pet.drop_by(now, kind);
             }
-            self.visit_at = now + 240.0 + 360.0 * self.pet.rand() as f64;
+            // About an hour apart; at a bad moment, a while later.
+            self.visit_at = now + if free { 3300.0 + 600.0 * self.pet.rand() as f64 } else { 300.0 };
         }
         if !self.open {
             self.trip_at = f64::MAX;
@@ -798,7 +842,7 @@ impl App {
         }
     }
 
-    fn draw_open(&mut self, ui: &mut Ui, now: f64, frame: &eframe::Frame) {
+    fn draw_open(&mut self, ui: &mut Ui, now: f64) {
         self.perches.borrow_mut().clear();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -850,13 +894,38 @@ impl App {
             self.go(all[to], now);
         }
         ui.add_space(4.0);
+        if let Some((tab, turn)) = self.leaving.take() {
+            let entries = |ui: &Ui| ui.ctx().graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.all_entries().len()));
+            let from = entries(ui);
+            let to = std::mem::replace(&mut self.tab, tab);
+            self.draw_page(ui, now, turn);
+            self.tab = to;
+            self.ghost = ui.ctx().graphics(|g| g.get(ui.layer_id()).map_or(vec![], |l| l.all_entries().skip(from).cloned().collect()));
+            return;
+        }
+        let t = ((now - self.turn.0) / LEAVE) as f32;
+        if t >= 1.0 {
+            self.ghost = vec![];
+        }
+        for g in &self.ghost {
+            let mut p = ui.painter().with_clip_rect(g.clip_rect.intersect(ui.clip_rect()));
+            p.multiply_opacity(1.0 - ease(t));
+            let mut shape = g.shape.clone();
+            shape.translate(vec2(-self.turn.1 * 10.0 * ease(t), 0.0));
+            p.add(shape);
+        }
+        self.draw_page(ui, now, self.turn);
+    }
+
+    /// What the chosen tab holds, sliding in since `turn`.
+    fn draw_page(&mut self, ui: &mut Ui, now: f64, turn: (f64, f32)) {
         // Columns come in one after another; `fields` reads when it all began.
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("entered"), (self.turn.0.max(self.opened), self.turn.1 * if self.turn.0 >= self.opened { 1.0 } else { 0.0 })));
-        let k = ease(((now - self.turn.0) / 0.22) as f32);
-        let area = ui.available_rect_before_wrap().translate(vec2(self.turn.1 * 14.0 * (1.0 - k), 0.0));
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("entered"), (turn.0.max(self.opened), turn.1 * if turn.0 >= self.opened { 1.0 } else { 0.0 })));
+        let k = ease(((now - turn.0) / 0.18) as f32);
+        let area = ui.available_rect_before_wrap().translate(vec2(turn.1 * 14.0 * (1.0 - k), 0.0));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(self.tab));
         c.multiply_opacity(k);
-        self.draw_tab(&mut c, now, frame);
+        self.draw_tab(&mut c, now);
     }
 }
 
@@ -864,6 +933,10 @@ impl App {
 const PULSE: f32 = 3.0;
 /// Seconds an old message takes to fade.
 const FADE: f64 = 0.16;
+/// Seconds the tab just left takes to fade.
+const LEAVE: f64 = 0.16;
+/// Room for the tallest tab. The open window is cut to this once, so changing tabs never recuts it.
+const TALLEST: Vec2 = vec2(460.0, 268.0);
 
 /// Frames land on the screen evenly even when the clock says otherwise. Moving by the usual gap instead
 /// of the measured one takes the shiver out of motion; a real hitch or a new refresh rate still counts.
@@ -944,8 +1017,29 @@ impl eframe::App for App {
         [0.0; 4]
     }
 
-    /// Graphics cards allow huge textures and egui sizes its letter sheet by that; this is plenty.
     fn raw_input_hook(&mut self, _: &Context, raw: &mut egui::RawInput) {
+        self.ready(raw);
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.end();
+    }
+
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.frame(ctx);
+    }
+}
+
+impl App {
+    /// The graphics card lost everything it was given.
+    #[cfg(windows)]
+    pub fn redo_pictures(&mut self) {
+        self.art = None;
+    }
+
+    /// Waits for the moment to draw and sets the clock by it.
+    pub fn ready(&mut self, raw: &mut egui::RawInput) {
+        // Graphics cards allow huge textures and egui sizes its letter sheet by that; this is plenty.
         raw.max_texture_side = Some(2048);
         // While open or in motion, draw once per refresh and tell time by the screen. The closed notch's
         // bars look the same at about 80, which spares the battery on fast screens.
@@ -975,14 +1069,14 @@ impl eframe::App for App {
         }
     }
 
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+    pub fn end(&mut self) {
         self.set_dirty = true;
         self.data_dirty = Some(0.0);
         self.flush();
         store::finish();
     }
 
-    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+    pub fn frame(&mut self, ctx: &Context) {
         let now = ctx.input(|i| i.time);
         self.tick(now);
         self.sync_art(ctx);
@@ -1087,7 +1181,17 @@ impl eframe::App for App {
             }
         }
         let alarm = matches!(self.toast, Some((Toast::Alarm { .. }, _)));
-        let hidden = full && self.set.hide_on_fullscreen && !self.open && !alarm;
+        // Over a game or a film nothing shows, not even a reminder: it beeps, and waits until the end.
+        // Only the hotkey still brings the notch up.
+        let away = full && self.set.hide_on_fullscreen;
+        if away && !self.away {
+            (self.open, self.pinned, self.resting, self.warm) = (false, false, true, 0);
+            if let Some((t @ Toast::Alarm { .. }, _)) = self.toast.take() {
+                self.hub.lock().toasts.push_front(t);
+            }
+        }
+        self.away = away;
+        let hidden = away && !self.open;
         // Asking Windows about every screen is slow enough to cost a frame, so not while moving.
         if self.placed.1 != hidden || self.set_dirty || (self.cut.is_none() && now - self.placed.0 > 0.5) {
             self.win.place(self.set.monitor, WINDOW, hidden);
@@ -1106,7 +1210,7 @@ impl eframe::App for App {
                 let keep = self.tab;
                 self.tab = store::TABS.get(self.warm).copied().unwrap_or(Tab::Settings);
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).id_salt("warm").invisible());
-                self.draw_open(&mut c, now, frame);
+                self.draw_open(&mut c, now);
                 self.tab = keep;
                 self.warm += 1;
                 ctx.request_repaint();
@@ -1135,18 +1239,12 @@ impl eframe::App for App {
             let flare = FLARE.min(s.y * 0.4);
             let hook = self.hook();
             self.pet_whims(ctx, now, alarm || hidden, body_of(cx, self.panel()));
-            if now >= self.trim_at && !self.open && !moving && self.toast.is_none() && !self.playing() && self.pet.out == 0.0 && self.demo.is_none() {
-                platform::trim();
-                // Drawing the tabs again, unseen, fetches back what opening will need.
-                (self.trim_at, self.warm) = (now + 1800.0, 0);
-                ctx.request_repaint();
-            }
             // An alarm brings the pet out even while the notch is closed, unless it is hidden for good.
             let show = match self.set.pet {
                 PetWhen::Never => false,
                 PetWhen::Open => self.open || alarm || self.pet.greeting(now) || self.pet.visiting(now),
                 PetWhen::Always => true,
-            } && !hidden;
+            } && !hidden && !full;
             let mut grab = None;
             if self.pet.out > 0.6 && !self.pet.flying() {
                 let r = ui.interact(Rect::from_center_size(self.pet.pos, vec2(34.0, 34.0)), egui::Id::new("pet"), egui::Sense::click_and_drag());
@@ -1172,10 +1270,12 @@ impl eframe::App for App {
                 }
             }
             let pet = (show || self.pet.out > 0.0).then_some(hook.x);
-            // Recutting the window every frame makes it judder. While moving, one hole big enough for
+            // Recutting the window makes it judder. While moving, one hole big enough for
             // the whole motion stays put and the smooth edge is painted inside it.
-            if moving {
-                let need = s.max(goal) + vec2(24.0, 14.0);
+            // Open, it has room for every tab. A pinned notch nobody points at lets go of the empty part.
+            let roomy = self.open && (hovering || !self.pinned);
+            if moving || roomy {
+                let need = if self.open { TALLEST } else { s.max(goal) } + vec2(24.0, 14.0);
                 let cut = self.cut.map_or(need, |c| c.max(need)).min(WINDOW - vec2(2.0 * FLARE, 0.0));
                 if self.cut != Some(cut) || self.cut_pet != pet.is_some() {
                     self.cut_pet = pet.is_some();
@@ -1193,6 +1293,8 @@ impl eframe::App for App {
             }
             let body = Rect::from_min_size(Pos2::new(cx - s.x / 2.0, 0.0), s);
             let clip = ui.clip_rect().intersect(body);
+            let still = !moving && self.reveal == 0.0 && now - self.face.1 > 0.5;
+            self.words_at = (still && !hidden && matches!(self.toast, Some((Toast::Info { .. } | Toast::Alarm { .. }, _)))).then_some(body);
             let shown = ease((self.reveal - 0.2) / 0.8);
             self.cover_at.set(None);
             if self.reveal > 0.2 {
@@ -1201,7 +1303,7 @@ impl eframe::App for App {
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(full.shrink2(PAD)).id_salt("open"));
                 c.set_clip_rect(clip);
                 c.set_opacity(shown);
-                self.draw_open(&mut c, now, frame);
+                self.draw_open(&mut c, now);
             }
             let rest = 1.0 - (self.reveal * 4.0).min(1.0);
             let kind = self.face_kind(lyric.is_some());
@@ -1276,7 +1378,7 @@ impl App {
         if let Some((_, until)) = &self.toast {
             wait = wait.min((until - now).max(0.02));
         }
-        if self.data_dirty.is_some() || self.hub.lock().toasts.len() > 0 {
+        if self.data_dirty.is_some() || !hidden && self.hub.lock().toasts.len() > 0 {
             wait = wait.min(1.05);
         }
         let l = self.hub.lock();

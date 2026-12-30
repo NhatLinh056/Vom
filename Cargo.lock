@@ -3556,13 +3556,14 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vom"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "chrono",
  "chrono-tz",
  "drag",
  "eframe",
  "egui",
+ "egui-winit",
  "getrandom 0.2.17",
  "image",
  "memmap2",
@@ -3576,6 +3577,7 @@ dependencies = [
  "ureq",
  "windows 0.61.3",
  "windows-core 0.61.2",
+ "winit",
  "winreg",
  "winresource",
  "wmi",

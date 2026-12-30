@@ -13,7 +13,7 @@ fn fields(ui: &mut Ui, widths: &[f32], gap: f32, mut f: impl FnMut(usize, &mut U
     for (i, w) in widths.iter().enumerate() {
         // The column nearest where the content comes from leads.
         let turn = if side < 0.0 { n - 1 - i } else { i };
-        let k = ease(((age - 0.05 * turn as f64) / 0.32) as f32);
+        let k = ease(((age - 0.03 * turn as f64) / 0.24) as f32);
         let r = Rect::from_min_max(pos2(x, area.top()), pos2((x + w).min(area.right()), area.bottom())).translate(vec2(0.0, 9.0 * (1.0 - k)));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("col", i)).layout(Layout::top_down(Align::Min)));
         c.multiply_opacity(k);
@@ -64,13 +64,13 @@ fn chip(ui: &Ui, r: Rect, t: Tab, on: bool, hot: bool) {
 }
 
 impl App {
-    pub(super) fn draw_tab(&mut self, ui: &mut Ui, now: f64, frame: &eframe::Frame) {
+    pub(super) fn draw_tab(&mut self, ui: &mut Ui, now: f64) {
         match self.tab {
             Tab::Home => self.home(ui, now),
             Tab::Music => self.music(ui),
             Tab::Today => self.today(ui, now),
             Tab::Timer => self.timer_tab(ui, now),
-            Tab::Shelf => self.shelf(ui, now, frame),
+            Tab::Shelf => self.shelf(ui, now),
             Tab::Settings => self.settings(ui, now),
         }
     }
@@ -632,7 +632,7 @@ impl App {
         });
     }
 
-    fn shelf(&mut self, ui: &mut Ui, now: f64, frame: &eframe::Frame) {
+    fn shelf(&mut self, ui: &mut Ui, now: f64) {
         let over = ui.input(|i| !i.raw.hovered_files.is_empty());
         if self.data.shelf.is_empty() || over {
             let r = ui.available_rect_before_wrap().shrink(2.0);
@@ -666,7 +666,7 @@ impl App {
                 if c.button("Chép").clicked() { copy = Some(vec![f.clone()]) }
                 if c.button("Mở").clicked() || resp.double_clicked() { let _ = open::that_detached(f); }
                 if resp.drag_started() && f.exists() {
-                    if !self.win.drag_out(frame, f) {
+                    if !self.win.drag_out(f) {
                         self.hub.lock().toast(Toast::Info { title: "Chưa kéo ra được".into(), detail: "Bấm Chép rồi Ctrl+V nhé".into() });
                     }
                     ui.ctx().stop_dragging();
@@ -943,6 +943,10 @@ impl App {
             });
             ui.add_space(6.0);
             note(ui, "Alt+` để mở và giữ notch, bấm lần nữa để đóng. Dữ liệu chỉ nằm trên máy này.");
+            if now - self.ram.1 > 2.0 {
+                self.ram = (crate::platform::memory().0, now);
+            }
+            note(ui, &format!("Vòm {}, vẽ bằng {}, đang dùng {:.0} MB RAM.", env!("CARGO_PKG_VERSION"), self.card, self.ram.0));
             ui.horizontal(|ui| {
                 if ui.button("Mở thư mục dữ liệu").clicked() {
                     let _ = std::fs::create_dir_all(store::dir());

@@ -1,6 +1,6 @@
 use crate::core::clock::{Beat, Clock, Pacer, Report};
 use crate::live::{decode_art, AudioCmd, Hub, Media, MediaCmd, Power, Toast};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle};
 use std::{path::{Path, PathBuf}, sync::mpsc, thread::sleep, time::{Duration, Instant}};
 use windows::{
     core::{implement, w, GUID, PCWSTR, PWSTR},
@@ -13,8 +13,8 @@ use windows::{
         Graphics::{Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO}, Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput}, Gdi::*},
         Media::Audio::{eConsole, eRender, Endpoints::{IAudioEndpointVolume, IAudioMeterInformation, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE, AUDIO_VOLUME_NOTIFICATION_DATA},
         Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
-        System::{LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32}, Com::{StructuredStorage::PROPVARIANT, *}, Variant::VT_LPWSTR, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::{CF_HDROP, CF_UNICODETEXT}, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, Performance::{QueryPerformanceCounter, QueryPerformanceFrequency}, SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS}, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetProcessWorkingSetSize, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
-        UI::{HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_OEM_3}, Shell::DROPFILES, WindowsAndMessaging::*},
+        System::{LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32}, Com::{StructuredStorage::PROPVARIANT, *}, Variant::VT_LPWSTR, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::{CF_HDROP, CF_UNICODETEXT}, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2}, Performance::{QueryPerformanceCounter, QueryPerformanceFrequency}, SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS}, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetProcessWorkingSetSize, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
+        UI::{HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_OEM_3}, Shell::{SHQueryUserNotificationState, DROPFILES, QUNS_RUNNING_D3D_FULL_SCREEN}, WindowsAndMessaging::*},
     },
 };
 
@@ -23,6 +23,19 @@ use std::sync::atomic::Ordering;
 type Res<T> = windows::core::Result<T>;
 
 // ---------- the notch window ----------
+
+pub type Handle = HWND;
+
+/// The window for a program that only takes a handle through this trait.
+struct Held(HWND);
+
+impl HasWindowHandle for Held {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let h = std::num::NonZeroIsize::new(self.0 .0 as isize).ok_or(HandleError::Unavailable)?;
+        // The window lives as long as the app does.
+        Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(Win32WindowHandle::new(h))) })
+    }
+}
 
 pub struct Window {
     hwnd: HWND,
@@ -68,11 +81,58 @@ fn smooth() {
     }
 }
 
-/// Hands memory that isn't being used back to Windows: mostly what the graphics driver and the fonts
-/// touched once while starting. Whatever is needed again comes back by itself, page by page.
+/// Hands memory that isn't being used back to Windows. Fetching it again takes a moment, so only for
+/// when nothing will be drawn for a while.
 pub fn trim() {
     unsafe {
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+/// Whether the notch really is on the screen: `r`, in window points, should be mostly black with bright words.
+/// Reads only the pixels the notch itself covers, and keeps nothing.
+pub fn seen(hwnd: HWND, r: egui::Rect, ppp: f32) -> bool {
+    unsafe {
+        let mut at = RECT::default();
+        if GetWindowRect(hwnd, &mut at).is_err() {
+            return true;
+        }
+        let (w, h) = ((r.width() * ppp) as i32, (r.height() * ppp) as i32);
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut px = std::ptr::null_mut();
+        let mut found = true;
+        if let Ok(bmp) = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut px, None, 0) {
+            let old = SelectObject(mem, bmp.into());
+            if BitBlt(mem, 0, 0, w, h, Some(screen), at.left + (r.left() * ppp) as i32, at.top + (r.top() * ppp) as i32, SRCCOPY).is_ok() && !px.is_null() {
+                let _ = GdiFlush();
+                let all = std::slice::from_raw_parts(px as *const [u8; 4], (w * h) as usize);
+                let dark = all.iter().filter(|p| p[..3].iter().all(|&c| c < 24)).count();
+                let bright = all.iter().filter(|p| p[..3].iter().any(|&c| c > 150)).count();
+                found = dark * 2 > all.len() && bright * 300 > all.len();
+            }
+            SelectObject(mem, old);
+            let _ = DeleteObject(bmp.into());
+        }
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        found
+    }
+}
+
+/// Megabytes in use: in RAM right now, and set aside for this program alone.
+pub fn memory() -> (f64, f64) {
+    let mb = |x: usize| x as f64 / 1048576.0;
+    unsafe {
+        // The figure Task Manager shows; Windows older than 22H2 doesn't tell it.
+        let mut m = PROCESS_MEMORY_COUNTERS_EX2 { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32, ..Default::default() };
+        if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m as *mut _ as _, m.cb).as_bool() && m.PrivateWorkingSetSize > 0 {
+            return (mb(m.PrivateWorkingSetSize), mb(m.PrivateUsage));
+        }
+        let mut m = PROCESS_MEMORY_COUNTERS_EX { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+        let _ = K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m as *mut _ as _, m.cb);
+        (mb(m.WorkingSetSize), mb(m.PrivateUsage))
     }
 }
 
@@ -84,11 +144,7 @@ fn output_of(on: HMONITOR) -> Option<IDXGIOutput> {
 }
 
 impl Window {
-    pub fn new(cc: &eframe::CreationContext, hub: &Hub) -> Self {
-        let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::Win32(h)) => HWND(h.hwnd.get() as _),
-            _ => HWND::default(),
-        };
+    pub fn new(hwnd: Handle, hub: &Hub) -> Self {
         smooth();
         NOTCH.store(hwnd.0 as isize, Ordering::Relaxed);
         Self { hwnd, placed: None, shape: vec![], _tray: tray(hub), whole: false, spent: Duration::ZERO, pacer: Pacer::default(), tick: compositor_clock(), output: None, soon: 0 }
@@ -210,14 +266,8 @@ impl Window {
     }
 
     /// The machine as far as drawing goes: graphics driver, screens, power.
-    pub fn about(&self, gl: Option<&eframe::glow::Context>) -> String {
-        use eframe::glow::{HasContext, RENDERER, VENDOR, VERSION};
+    pub fn about(&self) -> String {
         let mut s = format!("vom {}\n", env!("CARGO_PKG_VERSION"));
-        if let Some(gl) = gl {
-            for k in [VENDOR, RENDERER, VERSION] {
-                s += &format!("gl {}\n", unsafe { gl.get_parameter_string(k) });
-            }
-        }
         for i in 0..8 {
             let mut d = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
             unsafe {
@@ -236,10 +286,10 @@ impl Window {
         s + &format!("scales {:?}\nplugged {} saver {}\ncores {}\n", screens().iter().map(|x| x.1).collect::<Vec<_>>(), p.ACLineStatus, p.SystemStatusFlag, std::thread::available_parallelism().map_or(0, |n| n.get()))
     }
 
-    pub fn drag_out(&self, frame: &eframe::Frame, file: &Path) -> bool {
+    pub fn drag_out(&self, file: &Path) -> bool {
         let icon = include_bytes!("../../assets/icon.png").to_vec();
         // The drag crate panics where it could return an error; a failed drag must not close the app.
-        let go = || drag::start_drag(frame, drag::DragItem::Files(vec![file.to_path_buf()]), drag::Image::Raw(icon), |_, _| {}, drag::Options::default()).is_ok();
+        let go = || drag::start_drag(&Held(self.hwnd), drag::DragItem::Files(vec![file.to_path_buf()]), drag::Image::Raw(icon), |_, _| {}, drag::Options::default()).is_ok();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(go)).unwrap_or(false)
     }
 }
@@ -736,8 +786,12 @@ fn power() -> Option<Power> {
     (s.BatteryLifePercent <= 100 && s.BatteryFlag & 128 == 0).then_some(Power { percent: s.BatteryLifePercent, plugged: s.ACLineStatus == 1 })
 }
 
-fn fullscreen() -> bool {
+pub fn fullscreen() -> bool {
     unsafe {
+        // Games that take the whole screen for themselves say so.
+        if SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN) {
+            return true;
+        }
         let w = GetForegroundWindow();
         let mut pid = 0;
         GetWindowThreadProcessId(w, Some(&mut pid));
@@ -757,7 +811,9 @@ fn fullscreen() -> bool {
             return false;
         }
         let s = mi.rcMonitor;
-        r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom && !IsZoomed(w).as_bool()
+        r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom
+            // An ordinary maximized window can reach every edge too, but it keeps its title bar.
+            && (!IsZoomed(w).as_bool() || GetWindowLongW(w, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0)
     }
 }
 
