@@ -50,7 +50,7 @@ Bấm để chọc, kéo để đung đưa. Không thích thì ẩn đi trong C�
 
 1. Vào [trang tải](https://github.com/NhatLinh056/Vom/releases/latest), tải **Vom-Setup.exe**.
 2. Mở file. Windows hiện "Windows protected your PC" thì bấm **More info**, rồi **Run anyway**. Windows cảnh báo vì Vòm chưa mua chữ ký số.
-3. Bấm Next tới hết. Không cần quyền quản trị.
+3. Làm theo bộ cài tới hết. Không cần quyền quản trị.
 
 Không muốn cài thì tải **Vom.exe** và chạy thẳng. Từ bản 1.7, Vòm tự lên bản mới.
 
