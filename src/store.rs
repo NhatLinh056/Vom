@@ -22,6 +22,14 @@ pub enum PetWhen {
     Always,
 }
 
+/// Which pet: Đóm the lantern, or Mây the cat. A test build had a hamster in the cat's place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum PetKind {
+    Dom,
+    #[serde(alias = "Bun")]
+    Cat,
+}
+
 /// Every tab a person can show, hide or move. Settings isn't here because it must stay reachable.
 pub const TABS: [Tab; 5] = [Tab::Home, Tab::Music, Tab::Today, Tab::Timer, Tab::Shelf];
 
@@ -32,6 +40,7 @@ pub struct Settings {
     #[serde(deserialize_with = "known_tabs")]
     pub tabs: Vec<(Tab, bool)>,
     pub pet: PetWhen,
+    pub pet_kind: PetKind,
     /// Private calendar links, sealed by the OS for this account because anyone holding one can read the calendar.
     pub calendars: Vec<String>,
     /// The person's own Google app, and the sealed token their sign-in gave.
@@ -83,6 +92,7 @@ impl Default for Settings {
         Self {
             tabs: TABS.map(|t| (t, true)).to_vec(),
             pet: PetWhen::Open,
+            pet_kind: PetKind::Dom,
             calendars: vec![],
             google_id: String::new(),
             google_secret_sealed: String::new(),

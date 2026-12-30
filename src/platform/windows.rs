@@ -249,17 +249,26 @@ impl Window {
     }
 
     /// Cuts the window to the notch outline; clicks outside it reach whatever is underneath.
-    pub fn shape(&mut self, outline: &[egui::Pos2], ppp: f32) {
+    /// `bay` is added to it as a piece of its own: one line round both would cross itself, which Wine at least
+    /// answers by leaving the window cut as it was.
+    pub fn shape(&mut self, outline: &[egui::Pos2], bay: Option<egui::Rect>, ppp: f32) {
         let began = Instant::now();
         let all = [egui::pos2(0.0, 0.0), egui::pos2(540.0, 0.0), egui::pos2(540.0, 340.0), egui::pos2(0.0, 340.0)];
         let outline = if self.whole { &all[..] } else { outline };
-        let pts: Vec<(i32, i32)> = outline.iter().map(|p| ((p.x * ppp).round() as i32, (p.y * ppp).round() as i32)).collect();
+        let px = |p: egui::Pos2| ((p.x * ppp).round() as i32, (p.y * ppp).round() as i32);
+        let bay = bay.filter(|_| !self.whole).map(|b| [px(b.min), px(b.max)]);
+        let pts: Vec<(i32, i32)> = outline.iter().map(|p| px(*p)).chain(bay.into_iter().flatten()).collect();
         if pts == self.shape {
             return;
         }
-        let raw: Vec<POINT> = pts.iter().map(|&(x, y)| POINT { x, y }).collect();
+        let raw: Vec<POINT> = pts[..outline.len()].iter().map(|&(x, y)| POINT { x, y }).collect();
         unsafe {
             let rgn = CreatePolygonRgn(&raw, WINDING);
+            if let Some([a, b]) = bay {
+                let more = CreateRectRgn(a.0, a.1, b.0, b.1);
+                CombineRgn(Some(rgn), Some(rgn), Some(more), RGN_OR);
+                let _ = DeleteObject(more.into());
+            }
             // On success the system owns the region. No repaint is asked for: a fresh frame follows anyway.
             if !rgn.is_invalid() && SetWindowRgn(self.hwnd, Some(rgn), false) == 0 {
                 let _ = DeleteObject(rgn.into());

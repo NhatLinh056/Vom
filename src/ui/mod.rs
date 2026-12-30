@@ -54,7 +54,7 @@ pub struct App {
     turn: (f64, f32),
     /// Size of the hole cut in the window while things move.
     cut: Option<Vec2>,
-    cut_pet: bool,
+    cut_pet: Option<store::PetKind>,
     placed: (f64, bool),
     opened: f64,
     warm: usize,
@@ -200,7 +200,7 @@ impl App {
             reveal: 0.0,
             turn: (-9.0, 0.0),
             cut: None,
-            cut_pet: false,
+            cut_pet: None,
             placed: (-9.0, false),
             opened: -9.0,
             warm: 0,
@@ -1181,16 +1181,11 @@ fn body_of(cx: f32, size: Vec2) -> Rect {
     Rect::from_min_size(Pos2::new(cx - size.x / 2.0, 0.0), size)
 }
 
-/// Adds a bay under the notch outline for the pet to hang in.
-fn with_pet(mut shape: Vec<Pos2>, at: Option<f32>, spread: f32) -> Vec<Pos2> {
-    let Some(x) = at else { return shape };
+/// The bay under the notch for the pet to hang in, which on a closed lip is wider than the notch is.
+fn bay(shape: &[Pos2], at: Option<f32>, spread: f32, room: f32) -> Option<Rect> {
     let bottom = shape.iter().fold(0.0f32, |a, p| a.max(p.y));
-    let (l, r) = (x - spread - pet::REACH, x + spread + pet::REACH);
-    // The outline runs right to left along the bottom, between its second and third arcs. On a closed
-    // lip the bay is wider than the notch, so its top edge is lifted to stay joined.
-    let y = bottom - 3.0;
-    shape.splice(22..22, [Pos2::new(r, y), Pos2::new(r, bottom + pet::DROP), Pos2::new(l, bottom + pet::DROP), Pos2::new(l, y)]);
-    shape
+    let room = spread + room;
+    at.map(|x| Rect::from_min_max(Pos2::new((x - room).max(0.0), bottom - 3.0), Pos2::new((x + room).min(WINDOW.x), bottom + pet::DROP)))
 }
 
 /// The lyric line on the closed notch and the one it replaced.
@@ -1508,6 +1503,7 @@ impl App {
                 PetWhen::Open => self.open || alarm || self.pet.greeting(now) || self.pet.visiting(now),
                 PetWhen::Always => true,
             } && !hidden && !full;
+            self.pet.become_kind(self.set.pet_kind, now);
             let mut grab = None;
             if self.pet.out > 0.6 && !self.pet.flying() {
                 let r = ui.interact(Rect::from_center_size(self.pet.pos, vec2(34.0, 34.0)), egui::Id::new("pet"), egui::Sense::click_and_drag());
@@ -1540,14 +1536,16 @@ impl App {
             if moving || roomy {
                 let need = if self.open { TALLEST } else { s.max(goal) } + vec2(24.0, 14.0);
                 let cut = self.cut.map_or(need, |c| c.max(need)).min(WINDOW - vec2(2.0 * FLARE, 0.0));
-                if self.cut != Some(cut) || self.cut_pet != pet.is_some() {
-                    self.cut_pet = pet.is_some();
-                    self.win.shape(&with_pet(outline(cx, cut.x, cut.y, FLARE, 11.0), pet.map(|_| cx + (cut.x / 2.0 - 58.0).max(0.0) / 2.0), (cut.x / 2.0 - 58.0).max(0.0) / 2.0), ctx.pixels_per_point());
+                if self.cut != Some(cut) || self.cut_pet != pet.map(|_| self.pet.kind) {
+                    self.cut_pet = pet.map(|_| self.pet.kind);
+                    let (line, half) = (outline(cx, cut.x, cut.y, FLARE, 11.0), (cut.x / 2.0 - 58.0).max(0.0) / 2.0);
+                    self.win.shape(&line, bay(&line, pet.map(|_| cx + half), half, pet::room(self.pet.kind)), ctx.pixels_per_point());
                     self.cut = Some(cut);
                 }
             } else {
                 self.cut = None;
-                self.win.shape(&with_pet(outline(cx, s.x + 2.0, s.y + 1.0, flare, round(s.y)), pet, 0.0), ctx.pixels_per_point());
+                let line = outline(cx, s.x + 2.0, s.y + 1.0, flare, round(s.y));
+                self.win.shape(&line, bay(&line, pet, 0.0, pet::room(self.pet.kind)), ctx.pixels_per_point());
             }
             paint_notch(ui.painter(), cx, s.x, s.y, flare, round(s.y));
             let glow = ctx.animate_bool_with_time(egui::Id::new("glow"), self.art.is_some() && (if self.open { self.tab == Tab::Music } else { self.toast.is_none() && lyric.is_some() }), 0.3);
@@ -1687,11 +1685,12 @@ struct Demo {
     asked: bool,
 }
 
-const SHOTS: [(&str, Option<Tab>); 32] = [
+const SHOTS: [(&str, Option<Tab>); 35] = [
     ("01-ranh", None), ("02-loi-nhac", None), ("03-am-luong", None), ("04-hen-gio", None),
     ("05-nha", Some(Tab::Home)), ("06-nhac", Some(Tab::Music)), ("07-hom-nay", Some(Tab::Today)), ("08-hen-gio", Some(Tab::Timer)),
     ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)), ("13-them-lich", Some(Tab::Today)), ("14-an-loi", Some(Tab::Music)), ("15-viec-tre", None), ("16-viec-tre-khi-nghe-nhac", None), ("17-viec-tre-hom-nay", Some(Tab::Today)), ("18-noi-lich", Some(Tab::Settings)), ("19-da-noi", Some(Tab::Settings)), ("20-an-nhac", None), ("21-tai-xong", None),
     ("22-cai-tab", Some(Tab::Settings)), ("23-cai-dom", Some(Tab::Settings)), ("24-cai-nhac", Some(Tab::Settings)), ("25-cai-lich", Some(Tab::Settings)), ("26-cai-viec", Some(Tab::Settings)), ("27-cai-bao", Some(Tab::Settings)), ("28-nha-khong-nuoc", Some(Tab::Home)), ("29-cai-vom", Some(Tab::Settings)), ("30-cai-tab-khong-nuoc", Some(Tab::Settings)), ("31-noi-them-lich", Some(Tab::Settings)), ("32-da-noi-them-lich", Some(Tab::Settings)),
+    ("33-meo", Some(Tab::Home)), ("34-chon-meo", Some(Tab::Settings)), ("35-meo-hen-gio", Some(Tab::Timer)),
 ];
 
 impl Demo {
@@ -1776,7 +1775,7 @@ impl App {
             if d.step == 20 {
                 self.toast = Some((Toast::File { path: "/tmp/Tài liệu ôn thi cuối kỳ môn Kinh tế vi mô bản đầy đủ (1).pdf".into(), size: "24 MB".into(), more: 2 }, now + 99.0));
             }
-            self.timer = (d.step == 3 || d.step == 7).then(|| Timer::start(Mode::Focus, 1500.0, now - 517.0));
+            self.timer = matches!(d.step, 3 | 7 | 32).then(|| Timer::start(Mode::Focus, 1500.0, now - 517.0));
         }
         if d.step == 11 {
             let mut l = self.hub.lock();
@@ -1790,11 +1789,13 @@ impl App {
             self.set.pet = PetWhen::Open;
         }
         self.hub.lock().power = Some(if d.step == 27 { Power { percent: 45, plugged: false } } else { Power { percent: 78, plugged: true } });
+        self.set.pet_kind = if d.step >= 32 { store::PetKind::Cat } else { store::PetKind::Dom };
         self.section.0 = match d.step {
             17 | 18 | 30 | 31 => Section::Calendar,
             21..=26 => Section::ALL[d.step - 20],
             28 => Section::About,
             29 => Section::Tabs,
+            33 => Section::Pet,
             _ => Section::General,
         };
         if d.step == 24 {
@@ -1803,7 +1804,7 @@ impl App {
         }
         (self.set.water, self.set.water_every_min) = (d.step != 27 && d.step != 29, if d.step == 21 { 60 } else { 0 });
         self.hub.lock().link_wait = d.step == 17;
-        if d.step >= 30 {
+        if d.step == 30 || d.step == 31 {
             self.set.calendars = vec!["0".into()];
             self.more_google = false;
             let mut l = self.hub.lock();

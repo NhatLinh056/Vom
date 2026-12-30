@@ -1,5 +1,12 @@
 # Có gì mới
 
+## 2.0.0
+
+- Pet thứ hai: Mây, mèo vằn cam mũm mĩm sống trên chiếc xích đu treo dưới notch. Chọn Đóm hoặc Mây ở Cài đặt > Pet, đổi lúc nào cũng được.
+- Mây biết đi, ngồi, nằm cuộn, ngủ, vươn vai, liếm lông, nhào bột, nhảy cẫng, hắt hơi, vẫy chân, vờn len, ngắm bướm, vồ đốm sáng và đuổi đuôi của mình.
+- Đang nghe nhạc thì Mây đeo tai nghe lắc lư, đang tập trung thì nằm im bên cạnh, tới giờ thì kêu meo nhắc. Bấm để vuốt, kéo để bế lên.
+- Mây cũng khoảng một tiếng ghé chơi một lần như Đóm, và không hiện gì khi có chương trình toàn màn hình.
+
 ## 1.9.3
 
 - Thêm sự kiện lên Google Calendar ngay trong Vòm: gõ "mai 9h họp" ở tab Hôm nay rồi Enter, không mở trình duyệt và không cần Google Cloud. Cài một lần ở Cài đặt > Lịch Google, Vòm chép sẵn mã và tự nhận link.

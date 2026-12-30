@@ -32,7 +32,7 @@ makensis -DVERSION=1.7.0 -DEXE=../vom.exe -DOUT=../Vom-Setup.exe installer/vom.n
 | `src/update.rs` | Tìm, kiểm tra và thay bản mới |
 | `src/live.rs` | Trạng thái chung và các luồng nền |
 | `src/store.rs` | Cài đặt và dữ liệu trên máy |
-| `src/ui/` | Giao diện và Đóm |
+| `src/ui/` | Giao diện, Đóm (`pet.rs`) và Mây (`pet/cat.rs`) |
 | `installer/` | Bộ cài, và kịch bản cài thử trên Windows |
 
 Vòm vẽ bằng Direct3D 11. Máy nào không hiện được hình thì Vòm tự mở lại bằng OpenGL và ghi nhớ trong `%APPDATA%\Vom\opengl.txt`.

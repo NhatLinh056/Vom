@@ -1,5 +1,5 @@
-use super::{icon_of, name_of, short, style::*, App};
-use crate::{core::{lunar, task_text, timer::{Mode, Timer}}, google, live::{AudioCmd, MediaCmd, Toast}, net, platform, store::{self, PetWhen, Tab, Task}, update::{self, Update}};
+use super::{icon_of, name_of, pet, short, style::*, App};
+use crate::{core::{lunar, task_text, timer::{Mode, Timer}}, google, live::{AudioCmd, MediaCmd, Toast}, net, platform, store::{self, PetKind, PetWhen, Tab, Task}, update::{self, Update}};
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, Key, Layout, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2};
 use std::path::PathBuf;
@@ -76,7 +76,7 @@ impl Section {
         match self {
             Self::General => (Icon::Gear, "Chung"),
             Self::Tabs => (Icon::Home, "Các tab"),
-            Self::Pet => (Icon::Lantern, "Đóm"),
+            Self::Pet => (Icon::Lantern, "Pet"),
             Self::Music => (Icon::Note, "Nhạc"),
             Self::Calendar => (Icon::Calendar, "Lịch Google"),
             Self::Tasks => (Icon::Clock, "Việc, hẹn giờ"),
@@ -160,6 +160,23 @@ fn pick(ui: &mut Ui, on: bool, text: &str) -> bool {
     line(ui, r.left_center(), Align2::LEFT_CENTER, text, plain(12.5), if on || resp.hovered() { SHELL } else { DIM }, r.width() - 36.0);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, text));
     resp.clicked() && !on
+}
+
+/// A pet to choose, sitting there itself. It cheers up under the cursor.
+fn pet_card(ui: &mut Ui, on: bool, kind: PetKind, name: &str, what: &str, wide: f32, now: f64) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(wide, 60.0), Sense::click());
+    let k = ui.ctx().animate_bool_with_time(resp.id, on, 0.18);
+    let warm = ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered(), 0.12);
+    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+    p.rect_filled(r, 9.0, BLACK.lerp_to_gamma(SHELL, 0.04 + 0.05 * warm));
+    pet::portrait(&p, kind, pos2(r.left() + 30.0, r.top() - 1.0), now, resp.hovered());
+    let left = r.left() + 59.0;
+    line(ui, pos2(left, r.center().y - 9.0), Align2::LEFT_CENTER, name, strong(14.0), if on { GOLD } else { SHELL }, r.right() - left - 6.0);
+    line(ui, pos2(left, r.center().y + 9.0), Align2::LEFT_CENTER, what, plain(11.0), DIM, r.right() - left - 6.0);
+    ui.painter().rect_stroke(r, 9.0, Stroke::new(1.5_f32, GOLD.gamma_multiply(k)), egui::StrokeKind::Inside);
+    ui.ctx().request_repaint();
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, name));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on
 }
 
 /// A heading that folds what follows away, and back. True while it is unfolded.
@@ -1137,7 +1154,7 @@ impl App {
             match self.section.0 {
                 Section::General => self.set_general(ui),
                 Section::Tabs => self.set_tabs(ui, now),
-                Section::Pet => self.set_pet(ui),
+                Section::Pet => self.set_pet(ui, now),
                 Section::Music => self.set_music(ui),
                 Section::Calendar => self.calendar_setting(ui, now),
                 Section::Tasks => self.set_tasks(ui),
@@ -1201,9 +1218,23 @@ impl App {
         dirty
     }
 
-    fn set_pet(&mut self, ui: &mut Ui) -> bool {
+    fn set_pet(&mut self, ui: &mut Ui, now: f64) -> bool {
         let mut dirty = false;
-        group(ui, "Đóm hiện lúc nào", |ui| {
+        group(ui, "Chọn pet", |ui| {
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let wide = (ui.available_width() - 8.0) / 2.0;
+                for (kind, name, what) in [(PetKind::Dom, "Đóm", "Đèn lồng"), (PetKind::Cat, "Mây", "Mèo cam")] {
+                    if pet_card(ui, self.set.pet_kind == kind, kind, name, what, wide, now) {
+                        self.set.pet_kind = kind;
+                        dirty = true;
+                    }
+                }
+            });
+            ui.add_space(3.0);
+        });
+        group(ui, "Hiện lúc nào", |ui| {
             for (w, t) in [(PetWhen::Open, "Khi mở notch"), (PetWhen::Always, "Luôn luôn"), (PetWhen::Never, "Không hiện")] {
                 if pick(ui, self.set.pet == w, t) {
                     self.set.pet = w;

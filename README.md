@@ -4,7 +4,7 @@
 
 # Vòm
 
-**Chiếc notch nhỏ ở mép trên màn hình Windows: nhạc và lời bài hát, việc cần làm, lịch, hẹn giờ, và một chú đèn lồng tên Đóm.**
+**Chiếc notch nhỏ ở mép trên màn hình Windows: nhạc và lời bài hát, việc cần làm, lịch, hẹn giờ, và hai bạn nhỏ để chọn: đèn lồng Đóm hoặc mèo cam Mây.**
 
 [**Tải về cho Windows 10/11**](https://github.com/NhatLinh056/Vom/releases/latest) · [Cách dùng](#cách-dùng) · [Hỏi đáp](#hỏi-đáp)
 
@@ -43,6 +43,16 @@ Lúc không mở, notch chỉ là một vệt mỏng và tự hiện ra khi có 
 Đóm là chiếc đèn lồng treo dưới notch. Mỗi lần máy khởi động, Đóm thả xuống, thắp sáng và báo hôm nay có gì. Khoảng một tiếng Đóm lại ghé chơi một lần, mỗi lần một trò khác nhau.
 
 Bấm để chọc, kéo để đung đưa. Không thích thì ẩn đi trong Cài đặt.
+
+<br clear="right">
+
+## Mây
+
+<img src="docs/hinh/may.gif" width="300" align="right" alt="Chín cảnh diễn của Mây">
+
+Mây là mèo vằn cam sống trên chiếc xích đu treo dưới notch: đi dạo, liếm lông, vươn vai, vờn len, ngắm bướm, rồi cuộn tròn ngủ. Nghe nhạc thì Mây đeo tai nghe, tới giờ hẹn thì kêu meo nhắc.
+
+Bấm để vuốt, kéo để bế lên. Đổi giữa Đóm và Mây ở Cài đặt > Pet.
 
 <br clear="right">
 
@@ -95,4 +105,4 @@ Settings > Apps > Vòm > Uninstall. Bộ gỡ sẽ hỏi có xóa luôn dữ li�
 
 Vòm viết bằng Rust. Cách build, cấu trúc mã và cách phát hành nằm ở [docs/ky-thuat.md](docs/ky-thuat.md). Gặp lỗi hay có ý tưởng thì [mở một issue](https://github.com/NhatLinh056/Vom/issues).
 
-Vòm được viết mới từ đầu, lấy cảm hứng từ các app notch như Nusa và không dùng mã, hình hay chữ của app nào khác. Đóm là nhân vật vẽ riêng cho Vòm.
+Vòm được viết mới từ đầu, lấy cảm hứng từ các app notch như Nusa và không dùng mã, hình hay chữ của app nào khác. Đóm và Mây là hai nhân vật vẽ riêng cho Vòm.

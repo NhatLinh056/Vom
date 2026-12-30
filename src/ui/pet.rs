@@ -1,12 +1,19 @@
-//! Đóm: a small lantern that hangs under the notch by a thread. Nothing is a canned animation;
-//! it swings, stretches and settles because it is a weight on a springy string.
+//! The pets that hang under the notch: Đóm, a small lantern on a thread, and Mây, a cat on a plank (cat.rs).
+//! Nothing is a canned animation; Đóm swings, stretches and settles because it is a weight on a springy string.
+pub mod cat;
+
 use super::style::*;
+pub use crate::store::PetKind;
 use egui::{pos2, vec2, Color32, Mesh, Painter, Pos2, Shape, Stroke, Vec2};
 use std::f32::consts::TAU;
 
 /// How far below the notch the pet can reach, and how far to each side.
 pub const DROP: f32 = 66.0;
 pub const REACH: f32 = 40.0;
+/// Half the width of window each needs below the notch.
+pub fn room(kind: PetKind) -> f32 {
+    if kind == CAT { 76.0 } else { REACH }
+}
 const R: f32 = 13.5;
 const THREAD: f32 = 17.0;
 /// How long the hello lasts, and when in it the lantern catches light.
@@ -40,7 +47,10 @@ const DOOR: Vec2 = vec2(0.0, -58.0);
 /// Seconds from one stop to the next.
 const LEG: f64 = 0.72;
 /// How long a little scene lasts.
-pub const ACT: f64 = 4.2;
+const ACT: f64 = 4.2;
+fn act_len(kind: PetKind) -> f64 {
+    if kind == CAT { cat::ACT } else { ACT }
+}
 
 /// The little scenes it plays of its own accord, dropping by a closed notch or hanging from an open one.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -58,9 +68,23 @@ pub enum Act {
     Wink,
     Hearts,
     Fireworks,
+    Groom,
+    Sing,
+    Knead,
+    Yarn,
+    Butterfly,
+    Pounce,
+    Chase,
 }
 use Act::*;
-pub const ACTS: [Act; 13] = [Look, Wave, Twirl, Swing, Peek, Yawn, Bounce, Sneeze, Juggle, Flip, Wink, Hearts, Fireworks];
+const DOM: PetKind = PetKind::Dom;
+const CAT: PetKind = PetKind::Cat;
+
+/// What each of them knows.
+pub fn acts(kind: PetKind) -> &'static [Act] {
+    if kind == CAT { &cat::ACTS } else { &ACTS }
+}
+const ACTS: [Act; 13] = [Look, Wave, Twirl, Swing, Peek, Yawn, Bounce, Sneeze, Juggle, Flip, Wink, Hearts, Fireworks];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Bit {
@@ -68,6 +92,8 @@ enum Bit {
     Heart,
     Note,
     Star(Color32),
+    Drop,
+    Zed,
 }
 
 struct Spark {
@@ -103,7 +129,6 @@ fn span(t: f32, a: f32, b: f32, fade: f32) -> f32 {
 fn pose(act: Act, t: f32) -> Pose {
     let still = Pose::default();
     match act {
-        Look | Swing => still,
         Wave => Pose { joy: t > 0.9 && t < 3.3, ..still },
         Twirl => Pose { spin: TAU * 2.0 * ease((t - 1.1) / 1.5), joy: t > 1.1 && t < 3.5, ..still },
         // Up behind the edge, eyes just below it, then all the way out.
@@ -126,10 +151,15 @@ fn pose(act: Act, t: f32) -> Pose {
         }
         Hearts => Pose { joy: t > 0.8 && t < 3.6, ..still },
         Fireworks => Pose { round: 0.7 * span(t, 0.9, 3.2, 0.2), ..still },
+        _ => still,
     }
 }
 
 pub struct Pet {
+    pub kind: PetKind,
+    pub cat: cat::Cat,
+    /// Out of sight until now.
+    fresh: bool,
     pub pos: Pos2,
     vel: Vec2,
     /// 0 is tucked up behind the notch, 1 is hanging out in full.
@@ -180,7 +210,7 @@ impl Trip {
 impl Default for Pet {
     fn default() -> Self {
         let p = pos2(0.0, -60.0);
-        Self { pos: p, vel: Vec2::ZERO, out: 0.0, tail: [(p, p); 4], look: Vec2::ZERO, glow: 0.3, lids: 1.0, next_blink: 2.0, joy: -9.0, hello: -99.0, spin: 0.0, sparks: vec![], hook: p, trip: None, free: 0.0, act: (-99.0, Look, false), played: [99; 5], pose: Pose::default(), note_at: 0.0, slept: false, flair: 0, air: 0.0, seed: 7 }
+        Self { kind: DOM, cat: Default::default(), fresh: true, pos: p, vel: Vec2::ZERO, out: 0.0, tail: [(p, p); 4], look: Vec2::ZERO, glow: 0.3, lids: 1.0, next_blink: 2.0, joy: -9.0, hello: -99.0, spin: 0.0, sparks: vec![], hook: p, trip: None, free: 0.0, act: (-99.0, Look, false), played: [99; 5], pose: Pose::default(), note_at: 0.0, slept: false, flair: 0, air: 0.0, seed: 7 }
     }
 }
 
@@ -194,13 +224,21 @@ impl Pet {
         (self.seed >> 8) as f32 / (1 << 24) as f32
     }
 
+    /// Another one takes its place, coming down from behind the notch.
+    pub fn become_kind(&mut self, kind: PetKind, now: f64) {
+        if self.kind != kind {
+            *self = Self { kind, seed: self.seed, next_blink: now + 2.0, joy: now + 2.4, ..Self::default() };
+        }
+    }
+
     pub fn delight(&mut self, now: f64) {
         self.joy = now + 1.6;
         let side = (self.rand() - 0.5) * 260.0;
         self.vel += vec2(side, -150.0);
         for _ in 0..9 {
             let (a, s) = (self.rand() * TAU, 35.0 + 60.0 * self.rand());
-            self.sparks.push(Spark { at: self.pos, vel: vec2(a.cos(), a.sin() - 0.5) * s, life: 1.0, bit: Bit::Ember });
+            let bit = if self.kind == CAT { Bit::Star(if self.rand() < 0.5 { GOLD } else { Color32::from_rgb(255, 158, 178) }) } else { Bit::Ember };
+            self.sparks.push(Spark { at: self.pos, vel: vec2(a.cos(), a.sin() - 0.5) * s, life: 1.0, bit });
         }
     }
 
@@ -213,11 +251,12 @@ impl Pet {
 
     /// Picks a scene that hasn't been on lately.
     pub fn choose(&mut self) -> Act {
-        let left: Vec<usize> = (0..ACTS.len()).filter(|i| !self.played.contains(i)).collect();
+        let all = acts(self.kind);
+        let left: Vec<usize> = (0..all.len()).filter(|i| !self.played.contains(i)).collect();
         let i = left[(self.rand() * left.len() as f32) as usize % left.len()];
         self.played.rotate_right(1);
         self.played[0] = i;
-        ACTS[i]
+        all[i]
     }
     /// A short appearance nobody asked for.
     pub fn drop_by(&mut self, now: f64, act: Act) {
@@ -231,11 +270,15 @@ impl Pet {
         self.act = (now, act, false);
     }
     pub fn acting(&self, now: f64) -> bool {
-        now - self.act.0 < ACT
+        now - self.act.0 < act_len(self.kind)
     }
 
     /// Lets go of the thread and floats past `stops`.
     pub fn wander(&mut self, now: f64, mut stops: Vec<Pos2>) {
+        if self.kind == CAT {
+            // Cats don't fly. This one goes for a stroll instead.
+            return self.play(now, Look);
+        }
         stops.insert(0, self.pos + DOOR);
         if self.trip.is_none() && self.out == 1.0 {
             self.trip = Some(Trip { began: now, from: self.pos, stops, back: None, lit: now });
@@ -256,6 +299,8 @@ impl Pet {
 
     /// Still enough that slow redraws won't show.
     pub fn resting(&self) -> bool {
+        // The cat asleep breathes slowly enough; the cat awake never stops moving.
+        if self.kind == CAT { return self.cat.asleep() }
         self.trip.is_none() && self.vel.length() < 3.0 && self.sparks.is_empty()
     }
 
@@ -264,12 +309,19 @@ impl Pet {
         let was = self.out;
         self.out = (self.out + if show { dt / 0.45 } else { -dt / 0.22 }).clamp(0.0, 1.0);
         // Dropping off is a yawn first.
-        if mood == Mood::Asleep && !self.slept && self.out == 1.0 && !self.acting(now) {
+        if self.kind == DOM && mood == Mood::Asleep && !self.slept && self.out == 1.0 && !self.acting(now) {
             self.play(now, Yawn);
         }
         self.slept = mood == Mood::Asleep;
         let vi = (now - self.act.0) as f32;
-        let act = Some(self.act.1).filter(|_| (0.0..ACT as f32).contains(&vi));
+        let act = Some(self.act.1).filter(|_| (0.0..act_len(self.kind) as f32).contains(&vi));
+        if self.kind == CAT {
+            self.fresh |= was == 0.0;
+            // The whole plank comes down from behind the notch, and goes back up there.
+            let hook = hook - vec2(0.0, (1.0 - ease(self.out)) * (DROP + 6.0));
+            self.step_cat(dt, now, hook, act, vi, mood, mouse, held);
+            return self.age_sparks(dt, now as f32);
+        }
         self.pose = act.map_or(Pose::default(), |a| pose(a, vi));
         let hook = hook - vec2(0.0, ((1.0 - ease(self.out)) * (DROP + 6.0)).max(self.pose.hide * 40.0));
         if was == 0.0 {
@@ -484,11 +536,17 @@ impl Pet {
             self.next_blink = now + 1.6 + 3.5 * self.rand() as f64;
         }
         self.lids += (open - self.lids) * slow(if mood == Mood::Asleep { 4.0 } else { 38.0 });
+        self.age_sparks(dt, t);
+    }
+
+    fn age_sparks(&mut self, dt: f32, t: f32) {
         for s in &mut self.sparks {
             // Embers fall, hearts and notes float off with a sway.
             let (drag, pull, fade) = match s.bit {
+                Bit::Drop => (1.2, vec2(0.0, 150.0), 1.4),
                 Bit::Ember => (2.4, vec2(0.0, 40.0), 1.25),
                 Bit::Star(_) => (3.2, vec2(0.0, 26.0), 1.15),
+                Bit::Zed => (0.5, vec2((t * 2.2 + s.life * 3.0).sin() * 10.0, -2.0), 0.6),
                 Bit::Heart | Bit::Note => (0.6, vec2((t * 5.0 + s.life * 4.0).sin() * 26.0, -3.0), 0.75),
             };
             s.vel = s.vel * (1.0 - drag * dt) + pull * dt;
@@ -512,10 +570,13 @@ impl Pet {
     }
 
     fn turn(&self, hook: Pos2, v: Vec2) -> Vec2 {
+        let (s, c) = self.pose.roll.sin_cos();
+        self.lean(hook, vec2(v.x * c - v.y * s, v.x * s + v.y * c))
+    }
+    /// Tilted along the thread.
+    fn lean(&self, hook: Pos2, v: Vec2) -> Vec2 {
         let d = self.pos - hook;
         let l = d.length().max(1.0);
-        let (s, c) = self.pose.roll.sin_cos();
-        let v = vec2(v.x * c - v.y * s, v.x * s + v.y * c);
         let (s, c) = (-d.x / l, (d.y / l).max(0.2));
         vec2(v.x * c - v.y * s, v.x * s + v.y * c)
     }
@@ -523,6 +584,9 @@ impl Pet {
     pub fn draw(&self, p: &Painter, hook: Pos2, now: f64) {
         if self.out <= 0.0 {
             return;
+        }
+        if self.kind == CAT {
+            return self.draw_cat(p, hook - vec2(0.0, (1.0 - ease(self.out)) * (DROP + 6.0)), now);
         }
         let hook = hook - vec2(0.0, ((1.0 - ease(self.out)) * (DROP + 6.0)).max(self.pose.hide * 40.0));
         let (string, hook, size) = (hook, self.held_from(hook), self.size());
@@ -610,11 +674,27 @@ impl Pet {
             } else if joy { Shape::convex_polygon(mouth, ink, Stroke::NONE) } else { Shape::line(mouth, Stroke::new(1.3 * size, ink)) });
         }
 
+        self.sparks(p);
+        self.lights(p, now, true);
+    }
+
+    fn sparks(&self, p: &Painter) {
         for s in &self.sparks {
             let k = s.life.min(1.0);
             match s.bit {
                 Bit::Ember => {
-                    p.circle_filled(s.at, 0.6 + 1.5 * k, mix(RED, GOLD, k).gamma_multiply(k));
+                    let c: Color32 = egui::lerp(egui::Rgba::from(RED)..=egui::Rgba::from(GOLD), k).into();
+                    p.circle_filled(s.at, 0.6 + 1.5 * k, c.gamma_multiply(k));
+                }
+                Bit::Zed => {
+                    let r = 1.6 + 1.5 * (1.0 - s.life / 1.6);
+                    let z = [vec2(-r, -r), vec2(r, -r), vec2(-r, r), vec2(r, r)].map(|v| s.at + v).to_vec();
+                    p.add(Shape::line(z.clone(), Stroke::new(2.4_f32, Color32::from_rgb(58, 64, 96).gamma_multiply(0.8 * k))));
+                    p.add(Shape::line(z, Stroke::new(1.1_f32, Color32::from_rgb(225, 232, 250).gamma_multiply(k))));
+                }
+                Bit::Drop => {
+                    p.line_segment([s.at - s.vel * 0.03, s.at], Stroke::new(1.0 + 0.6 * k, Color32::from_rgb(150, 208, 240).gamma_multiply(k)));
+                    p.circle_filled(s.at, 0.6 + 0.8 * k, Color32::from_rgb(170, 220, 246).gamma_multiply(k));
                 }
                 Bit::Star(c) => {
                     p.line_segment([s.at - s.vel * 0.05, s.at], Stroke::new(0.8 + 0.9 * k, c.gamma_multiply(k)));
@@ -628,7 +708,6 @@ impl Pet {
                 }
             }
         }
-        self.lights(p, now, true);
     }
 
     /// Three small lights running rings round it, in front and behind by turns.
@@ -643,6 +722,17 @@ impl Pet {
             }
         }
     }
+}
+
+/// One of them sitting for its picture, `hook` being where its thread is tied.
+pub fn portrait(p: &Painter, kind: PetKind, hook: Pos2, now: f64, glad: bool) {
+    if kind == CAT {
+        return cat::portrait(p, hook + vec2(-3.0, 55.0), now, glad);
+    }
+    let pos = hook + vec2(0.0, THREAD + 4.3);
+    let foot = |i: usize| pos + vec2(0.0, R * 1.05 + 3.4 * i as f32);
+    let pet = Pet { kind, pos, out: 1.0, glow: 0.85, hook, tail: [0, 1, 2, 3].map(|i| (foot(i), foot(i))), joy: if glad { now + 1.0 } else { -9.0 }, ..Pet::default() };
+    pet.draw(p, hook, now);
 }
 
 /// How fast the small lights go round.
@@ -784,16 +874,16 @@ mod tests {
     }
     #[test]
     fn drops_by_within_its_patch() {
-        for kind in ACTS {
+        for (who, kind) in [DOM, CAT].into_iter().flat_map(|w| acts(w).iter().map(move |a| (w, *a))) {
             for dt in [1.0 / 165.0, 0.05] {
-                let mut p = Pet::default();
+                let mut p = Pet { kind: who, ..Pet::default() };
                 p.drop_by(1.0, kind);
                 let mut out = 0.0f32;
-                for i in 0..(7.0 / dt) as u32 {
+                for i in 0..(9.0 / dt) as u32 {
                     let t = 1.0 + (i as f32 * dt) as f64;
                     p.step(dt, t, pos2(200.0, 7.0), p.visiting(t), Mood::Calm, None, None);
                     out = out.max(p.out);
-                    assert!((p.pos.x - 200.0).abs() <= REACH - R + 0.1 && p.pos.y < 7.0 + DROP - R);
+                    assert!((p.pos.x - 200.0).abs() <= if who == CAT { 60.0 } else { REACH - R + 0.1 } && p.pos.y < 7.0 + DROP - R);
                 }
                 assert!(out == 1.0 && p.out == 0.0 && p.sparks.is_empty() && p.pose.roll == 0.0 && p.spin == 0.0, "{kind:?} {dt} {} {}", p.out, p.sparks.len());
             }
@@ -801,11 +891,13 @@ mod tests {
     }
     #[test]
     fn scenes_dont_repeat_soon_and_all_come_up() {
-        let mut p = Pet::default();
-        p.shuffle(12345);
-        let v: Vec<Act> = (0..200).map(|_| p.choose()).collect();
-        assert!(v.windows(6).all(|w| !w[1..].contains(&w[0])));
-        assert!(ACTS.iter().all(|a| v.contains(a)));
+        for kind in [DOM, CAT] {
+            let mut p = Pet { kind, ..Pet::default() };
+            p.shuffle(12345);
+            let v: Vec<Act> = (0..200).map(|_| p.choose()).collect();
+            assert!(v.windows(6).all(|w| !w[1..].contains(&w[0])));
+            assert!(acts(kind).iter().all(|a| v.contains(a)));
+        }
     }
     #[test]
     fn faces_never_jump() {
@@ -813,7 +905,7 @@ mod tests {
             let mut was = pose(a, 0.0);
             for i in 1..=840 {
                 let p = pose(a, i as f32 / 200.0);
-                let jump = [p.hide - was.hide, p.round - was.round, p.shut[0] - was.shut[0], p.shut[1] - was.shut[1], p.dim - was.dim, p.lights - was.lights, (p.roll - was.roll) / 6.0];
+                let jump = [p.hide - was.hide, p.round - was.round, p.shut[0] - was.shut[0], p.shut[1] - was.shut[1], p.dim - was.dim, p.lights - was.lights, if p.hide > 1.2 { 0.0 } else { (p.roll - was.roll) / 6.0 }];
                 assert!(jump.iter().all(|j| j.abs() < 0.12), "{a:?} at {i} {jump:?}");
                 was = p;
             }

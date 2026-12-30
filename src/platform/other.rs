@@ -15,7 +15,7 @@ impl Window {
     pub fn touched(&self) -> bool { false }
     pub fn about(&self) -> String { String::new() }
     pub fn cursor(&self, _ppp: f32) -> Option<egui::Pos2> { None }
-    pub fn shape(&mut self, _outline: &[egui::Pos2], _ppp: f32) {}
+    pub fn shape(&mut self, _outline: &[egui::Pos2], _bay: Option<egui::Rect>, _ppp: f32) {}
     pub fn drag_out(&self, _: &Path) -> bool { false }
 }
 pub fn single_instance() -> bool { true }
