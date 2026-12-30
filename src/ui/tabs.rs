@@ -475,7 +475,7 @@ impl App {
             ui.fonts(|f| f.layout(text, strong(15.0), Color32::PLACEHOLDER, area.width()))
         };
         // Only a few lines are in sight, so where each one goes is worked out once per song.
-        let key = (l.song, l.version, l.lyrics.len(), self.cjk, ui.ctx().pixels_per_point().to_bits());
+        let key = (l.looks, l.version, l.lyrics.len(), self.cjk, ui.ctx().pixels_per_point().to_bits());
         if self.verses.0 != key {
             let mut end = 0.0;
             let spots = l.lyrics.iter().map(|x| {
@@ -1266,7 +1266,7 @@ impl App {
             }
             dirty
         });
-        dirty |= group(ui, "Lời bài hát", |ui| switch(ui, &mut s.lyrics, "Tìm lời trên LRCLIB"));
+        dirty |= group(ui, "Lời bài hát", |ui| switch(ui, &mut s.lyrics, "Tìm lời trên mạng"));
         dirty
     }
 

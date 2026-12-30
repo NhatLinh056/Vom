@@ -85,6 +85,7 @@ Việc cần làm, cài đặt và kệ file chỉ nằm trên máy, ở `%APPDA
 | Nơi | Để làm gì | Gửi gì |
 |---|---|---|
 | LRCLIB | Tìm lời bài hát | Tên bài và nghệ sĩ. Tắt được |
+| Better Lyrics | Tìm lời khi LRCLIB không có lời chạy theo nhạc | Tên bài, nghệ sĩ, album, độ dài bài. Tắt được |
 | Open-Meteo | Thời tiết | Tên thành phố, nếu có điền |
 | Google Calendar | Đọc lịch, thêm sự kiện | Chỉ khi tự nối |
 | GitHub | Tìm và tải bản mới | Không gửi gì về người dùng. Tắt được |

@@ -516,7 +516,7 @@ fn media_loop(h: &Hub, rx: &mpsc::Receiver<MediaCmd>) -> Res<()> {
         // With the sound off there is nothing to hear, and the song goes on all the same.
         let silent = { let l = h.lock(); l.muted || l.volume_known && l.volume < 0.01 };
         let peak = if silent || read.as_ref().is_none_or(|r| r.1.dur > 0.0) { None } else { ear.peak() };
-        let (changed, visible) = {
+        let (changed, visible, recut) = {
             let mut l = h.lock();
             let old = l.media.clone();
             let id = |m: &Option<Media>| m.as_ref().map(|m| (m.title.clone(), m.artist.clone()));
@@ -539,10 +539,13 @@ fn media_loop(h: &Hub, rx: &mpsc::Receiver<MediaCmd>) -> Res<()> {
             }
             let visible = old != new;
             l.media = new;
-            (changed, visible)
+            (changed, visible, !changed && l.other_cut())
         };
         if visible {
             h.ctx.request_repaint();
+        }
+        if recut {
+            h.find_lyrics();
         }
         if changed {
             h.song_changed();
@@ -575,7 +578,7 @@ fn read_session(s: &Session) -> Res<(Media, Report)> {
     let age = since_1601 - t.LastUpdatedTime()?.UniversalTime as f64 / 1e7;
     let report = Report { pos: sec(t.Position()?), dur, age: (-2.0..36_000.0).contains(&age).then_some(age.max(0.0)) };
     let app = crate::live::app_name(&s.SourceAppUserModelId()?.to_string());
-    Ok((Media { title: p.Title()?.to_string(), artist: p.Artist()?.to_string().trim_end_matches(" - Topic").to_string(), app, playing, dur, can_seek: dur > 0.0 && info.Controls().and_then(|c| c.IsPlaybackPositionEnabled()).unwrap_or(false) }, report))
+    Ok((Media { title: p.Title()?.to_string(), artist: p.Artist()?.to_string().trim_end_matches(" - Topic").to_string(), album: p.AlbumTitle().map(|a| a.to_string()).unwrap_or_default(), app, playing, dur, can_seek: dur > 0.0 && info.Controls().and_then(|c| c.IsPlaybackPositionEnabled()).unwrap_or(false) }, report))
 }
 
 fn thumbnail(s: &Session) -> Res<Vec<u8>> {

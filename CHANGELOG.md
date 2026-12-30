@@ -1,8 +1,11 @@
 # Có gì mới
 
-## 2.0.1
+## 2.0.2
 
 - Mây nhỏ lại ngang cỡ Đóm, xích đu hẹp gần một nửa nên đỡ chiếm chỗ hơn nhiều.
+- Thêm nguồn lời bài hát: LRCLIB không có lời chạy theo nhạc thì tự tìm tiếp ở [Better Lyrics](https://betterlyrics.org), không phải cài gì. Lời của bản nhạc dài ngắn khác bài đang nghe bị bỏ qua, để lời chạy đúng nhịp và bấm vào câu nào thì tua đúng câu đó.
+- Trình phát báo độ dài bài muộn, hoặc báo nhầm độ dài quảng cáo, thì Vòm tìm lại lời cho đúng bản đang phát.
+- File chương trình nhỏ hơn khoảng 15%, giữ ít kết nối mạng hơn khi chạy.
 - Ô thêm việc và thêm lịch gợi ý chung: ngày, giờ, nội dung.
 
 ## 2.0.0

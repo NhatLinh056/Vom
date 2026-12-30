@@ -6,6 +6,7 @@ use std::{collections::VecDeque, sync::{mpsc, Arc, Mutex, MutexGuard}, time::{Du
 pub struct Media {
     pub title: String,
     pub artist: String,
+    pub album: String,
     pub app: String,
     pub playing: bool,
     pub dur: f64,
@@ -137,6 +138,11 @@ pub struct Live {
     pub quit: bool,
     pub open_settings: bool,
     pub want_lyrics: bool,
+    /// The length of the song the lyrics were looked up for, and how often that was wrong.
+    timed_to: f64,
+    /// Goes up with every search for lyrics, so also with every song.
+    pub looks: u64,
+    recut: u8,
 }
 
 impl Live {
@@ -169,6 +175,15 @@ impl Live {
         self.nudge += at + 0.25 - self.sung();
         self.refused = Some(Instant::now());
         silent.then_some(at)
+    }
+    /// Players tell a song's length late, or first the length of the one before or of an advert, and lyrics
+    /// for that length don't keep step. True when they have to be looked up again. A broadcast grows longer
+    /// all the time, so only a few times a song.
+    pub fn other_cut(&mut self) -> bool {
+        let dur = self.media.as_ref().map_or(0.0, |m| m.dur);
+        let again = self.want_lyrics && !self.lyrics_loading && dur > 1.0 && (dur - self.timed_to).abs() >= 5.0 && self.recut < 3;
+        self.recut += again as u8;
+        again
     }
     pub fn next_version(&mut self) {
         if self.versions.len() > 1 {
@@ -297,36 +312,45 @@ impl Hub {
     }
 
     pub fn song_changed(&self) {
-        let (id, m) = {
+        {
             let mut l = self.lock();
             l.song += 1;
-            (l.sought, l.pressed) = (None, None);
+            (l.sought, l.pressed, l.recut) = (None, None, 0);
+        }
+        self.find_lyrics();
+    }
+
+    pub fn find_lyrics(&self) {
+        let id = {
+            let mut l = self.lock();
+            l.looks += 1;
             l.lyrics.clear();
             l.versions.clear();
             (l.version, l.nudge) = (0, 0.0);
             l.plain_lyrics.clear();
-            let Some(m) = l.media.clone().filter(|m| l.want_lyrics && !m.title.is_empty()) else {
-                l.lyrics_loading = false;
+            l.lyrics_loading = l.want_lyrics && l.media.as_ref().is_some_and(|m| !m.title.is_empty());
+            if !l.lyrics_loading {
                 return;
-            };
-            l.lyrics_loading = true;
-            (l.song, m)
+            }
+            l.looks
         };
         self.go(move |h| {
             // Skipping through a playlist shouldn't look up every song on the way.
             std::thread::sleep(Duration::from_millis(900));
-            if h.lock().song != id {
-                return;
-            }
-            let r = crate::net::lyrics(&m.title, &m.artist, m.dur);
+            // The length told by now is likelier to be this song's than the one told along with its name.
+            let m = {
+                let mut l = h.lock();
+                let Some(m) = l.media.clone().filter(|_| l.looks == id) else { return };
+                l.timed_to = m.dur;
+                m
+            };
+            let x = crate::net::lyrics(&m, || h.lock().looks == id);
             h.set(|l| {
-                if l.song == id {
+                if l.looks == id {
                     l.lyrics_loading = false;
-                    if let Ok(x) = r {
-                        l.lyrics = x.versions.first().cloned().unwrap_or_default();
-                        l.versions = x.versions;
-                        l.plain_lyrics = x.plain;
-                    }
+                    l.lyrics = x.versions.first().cloned().unwrap_or_default();
+                    l.versions = x.versions;
+                    l.plain_lyrics = x.plain;
                 }
             });
         });
@@ -544,6 +568,23 @@ mod tests {
         l.pos_at = Some(Instant::now());
         assert!(near(l.position(), 7.0) && near(l.sung(), 42.0) && l.refused.is_some(), "{} {}", l.position(), l.sung());
         assert_eq!(l.press_line(7, false), None);
+    }
+    #[test]
+    fn a_length_told_late() {
+        let mut l = Live { want_lyrics: true, media: Some(Media { dur: 0.0, ..Default::default() }), ..Default::default() };
+        let mut told = |dur: f64, loading| {
+            l.media.as_mut().unwrap().dur = dur;
+            l.lyrics_loading = loading;
+            let again = l.other_cut();
+            if again {
+                l.timed_to = dur;
+            }
+            again
+        };
+        assert!(!told(0.0, false), "a player that never tells is left alone");
+        assert!(!told(30.0, true) && told(30.0, false), "an advert, or late news");
+        assert!(told(200.0, false) && !told(200.0, false) && !told(203.0, false));
+        assert!(told(210.0, false) && !told(260.0, false), "a broadcast that keeps growing");
     }
     #[test]
     fn swapping_lyrics() {

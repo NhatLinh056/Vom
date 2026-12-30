@@ -752,8 +752,8 @@ impl App {
     /// The line being sung, steady against a wobbling position.
     fn line_now(&self, l: &crate::live::Live) -> Option<usize> {
         let (song, was) = self.line.get();
-        let i = lrc::follow(&l.lyrics, l.sung(), was.filter(|_| song == l.song));
-        self.line.set((l.song, i));
+        let i = lrc::follow(&l.lyrics, l.sung(), was.filter(|_| song == l.looks));
+        self.line.set((l.looks, i));
         i
     }
 
@@ -1710,7 +1710,7 @@ impl Demo {
             if ring { [240, 196, 92, 255] } else { [(150.0 - y * 0.7) as u8, (44.0 + y * 0.2) as u8, (46.0 + x * 0.3) as u8, 255] }
         }).collect::<Vec<u8>>();
         l.art = Some(std::sync::Arc::new(egui::ColorImage::from_rgba_unmultiplied([128, 128], &px)));
-        l.media = Some(Media { title: "Tên bài hát mẫu hơi dài thôi".into(), artist: "Nghệ sĩ mẫu".into(), app: "Demo".into(), playing: true, dur: 214.0, can_seek: true });
+        l.media = Some(Media { title: "Tên bài hát mẫu hơi dài thôi".into(), artist: "Nghệ sĩ mẫu".into(), album: String::new(), app: "Demo".into(), playing: true, dur: 214.0, can_seek: true });
         (l.pos, l.pos_at) = (62.0, Some(std::time::Instant::now()));
         l.lyrics = (0..30).map(|i| lrc::Line { at: i as f64 * 12.0, text: if i % 3 == 0 { format!("Dòng lời mẫu số {} viết dài hẳn ra để xem câu dài có hiện đủ chữ hay không", i + 1) } else { format!("Dòng lời mẫu số {}", i + 1) } }).collect();
         (l.volume, l.output, l.headset) = (0.62, "Tai nghe mẫu".into(), Some(80));
@@ -1779,7 +1779,7 @@ impl App {
         }
         if d.step == 11 {
             let mut l = self.hub.lock();
-            l.media = Some(Media { title: "Tên bài hát mẫu".into(), artist: "Nghệ sĩ mẫu".into(), app: "Demo".into(), playing: true, dur: 0.0, can_seek: false });
+            l.media = Some(Media { title: "Tên bài hát mẫu".into(), artist: "Nghệ sĩ mẫu".into(), album: String::new(), app: "Demo".into(), playing: true, dur: 0.0, can_seek: false });
             l.counted = true;
             l.versions = vec![l.lyrics.clone(); 3];
         }

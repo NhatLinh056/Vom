@@ -21,7 +21,7 @@ Start-Process "$dir\Vom.exe"
 Start-Sleep 12
 $p = @(Get-Process Vom -ErrorAction SilentlyContinue)
 Check 'đang chạy' ($p.Count -eq 1)
-"RAM: {0:N1} MB" -f ($p[0].WorkingSet64 / 1MB)
+"RAM: {0:N1} MB, of its own {1:N1} MB" -f ($p[0].WorkingSet64 / 1MB), ($p[0].PrivateMemorySize64 / 1MB)
 "OpenGL dự phòng: $(Test-Path "$env:APPDATA\Vom\opengl.txt")"
 
 # Trình duyệt tải file: ghi vào tên tạm, xong mới đổi sang tên thật.
