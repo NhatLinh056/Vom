@@ -955,6 +955,32 @@ pub fn copy_files(files: &[PathBuf]) -> bool {
     }
 }
 
+/// Puts text on the clipboard.
+pub fn copy_text(s: &str) -> bool {
+    let text: Vec<u16> = s.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().chain([0]).collect();
+    unsafe {
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, text.len() * 2) else { return false };
+        let p = GlobalLock(mem) as *mut u16;
+        if p.is_null() {
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(text.as_ptr(), p, text.len());
+        let _ = GlobalUnlock(mem);
+        // Another program may be holding the clipboard for a moment.
+        let open = (0..10).any(|i| OpenClipboard(None).is_ok() || { std::thread::sleep(std::time::Duration::from_millis(5 * i)); false });
+        let ok = open && {
+            let _ = EmptyClipboard();
+            let ok = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(mem.0))).is_ok();
+            let _ = CloseClipboard();
+            ok
+        };
+        if !ok {
+            let _ = GlobalFree(Some(mem));
+        }
+        ok
+    }
+}
+
 /// Text on the clipboard, if that is what is there.
 pub fn clipboard_text() -> Option<String> {
     unsafe {

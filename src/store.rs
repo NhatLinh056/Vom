@@ -38,6 +38,9 @@ pub struct Settings {
     pub google_id: String,
     pub google_secret_sealed: String,
     pub google_token_sealed: String,
+    /// The person's own script on Google: its address and the key it answers to, both sealed.
+    pub script_url_sealed: String,
+    pub script_key_sealed: String,
     pub monitor: usize,
     pub open_on_hover: bool,
     pub hide_on_fullscreen: bool,
@@ -84,6 +87,8 @@ impl Default for Settings {
             google_id: String::new(),
             google_secret_sealed: String::new(),
             google_token_sealed: String::new(),
+            script_url_sealed: String::new(),
+            script_key_sealed: String::new(),
             monitor: 0,
             open_on_hover: true,
             hide_on_fullscreen: true,

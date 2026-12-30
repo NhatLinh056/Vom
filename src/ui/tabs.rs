@@ -4,6 +4,17 @@ use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, Key, Layout, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2};
 use std::path::PathBuf;
 
+/// Numbered steps to follow on a page outside.
+fn steps(ui: &mut Ui, list: &[&str]) {
+    for (i, t) in list.iter().enumerate() {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 19.0), Sense::hover());
+        let c = pos2(r.left() + 8.0, r.center().y);
+        ui.painter().circle_filled(c, 7.5, RAISED);
+        ui.painter().text(c, Align2::CENTER_CENTER, i + 1, strong(10.5), GOLD);
+        line(ui, pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, t, plain(12.0), SHELL, r.width() - 22.0);
+    }
+}
+
 fn fields(ui: &mut Ui, widths: &[f32], gap: f32, mut f: impl FnMut(usize, &mut Ui)) {
     let area = ui.available_rect_before_wrap();
     let mut x = area.left();
@@ -533,7 +544,7 @@ impl App {
         let today = Local::now().date_naive();
         let day = self.day.unwrap_or(today);
         let events = self.hub.lock().events.clone();
-        let (signed, adding) = { let l = self.hub.lock(); (l.google.is_some(), l.adding) };
+        let (signed, adding) = { let l = self.hub.lock(); (l.google.is_some() || l.bridge.is_some(), l.adding) };
         let wall = Local::now().naive_local();
         let r = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -907,9 +918,84 @@ impl App {
             return group(ui, "Google Calendar", |ui| self.google_setting(ui));
         }
         dirty |= group(ui, "Google Calendar", |ui| self.link_setting(ui, waiting, now));
-        // Adding events from Vòm needs a code of one's own from Google: worth it to few, so folded away.
-        if !waiting {
-            dirty |= group(ui, "", |ui| fold(ui, &mut self.more_google, "Nâng cao: thêm sự kiện từ Vòm") && self.google_setting(ui));
+        if waiting {
+            return dirty;
+        }
+        if !signed {
+            dirty |= group(ui, "Thêm sự kiện từ Vòm", |ui| self.bridge_setting(ui));
+        }
+        // The other way needs an app of one's own at Google: worth it to few, so folded away.
+        let l = self.hub.lock();
+        let other = l.bridge.is_none() && !l.bridge_wait;
+        drop(l);
+        if other {
+            dirty |= group(ui, "", |ui| fold(ui, &mut self.more_google, "Nâng cao: dùng ứng dụng Google riêng") && self.google_setting(ui));
+        }
+        dirty
+    }
+
+    /// Adding events through a script in the person's own account: pasted once, then nothing to open again.
+    fn bridge_setting(&mut self, ui: &mut Ui) -> bool {
+        let mut dirty = false;
+        let (on, waiting, busy, err) = { let l = self.hub.lock(); (l.bridge.is_some(), l.bridge_wait, l.bridge_busy, l.bridge_err.clone()) };
+        let (mut copy, mut show) = (false, false);
+        if on {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.5, GREEN);
+                ui.label(RichText::new("Đã nối. Gõ ở tab Hôm nay: mai 9h họp").font(plain(12.0)).color(GREEN));
+            });
+            if ui.button("Ngắt kết nối").on_hover_text("Muốn gỡ hẳn thì xóa cả dự án trên script.google.com").clicked() {
+                self.hub.bridge_stop();
+                self.set.script_url_sealed.clear();
+                self.set.script_key_sealed.clear();
+                dirty = true;
+            }
+        } else if waiting {
+            ui.horizontal(|ui| {
+                note(ui, if busy { "Đang thử link…" } else { "Đang chờ link…" });
+                ui.spinner();
+                copy = ui.button("Chép lại mã").clicked();
+                show = ui.button("Mở lại trang").clicked();
+                if ui.button("Hủy").clicked() {
+                    self.hub.bridge_stop();
+                }
+            });
+            steps(ui, &[
+                "Trang vừa mở: xóa hết chữ có sẵn, Ctrl+V, rồi Ctrl+S.",
+                "Triển khai > Triển khai mới > loại Ứng dụng web.",
+                "Ai có quyền truy cập: chọn Bất kỳ ai, bấm Triển khai.",
+                "Cho phép. Google cảnh báo thì bấm Nâng cao > Đi tới.",
+                "Sao chép link Ứng dụng web. Vòm tự nối.",
+            ]);
+        } else {
+            copy = ui.add(egui::Button::new(RichText::new("Bật thêm sự kiện").color(BLACK)).fill(GOLD)).clicked();
+            show = copy;
+            note(ui, "Cài một lần khoảng 5 phút. Vòm chép sẵn mã, chỉ việc dán.");
+        }
+        if copy {
+            // One key for as long as it takes, so a script already pasted stays good.
+            let key = store::open_key(&self.set.script_key_sealed).map_or_else(crate::bridge::new_key, Ok);
+            match key {
+                Ok(k) => {
+                    if self.set.script_key_sealed.is_empty() {
+                        self.set.script_key_sealed = store::seal_key(&k);
+                        dirty = true;
+                    }
+                    let ok = platform::copy_text(&crate::bridge::script(&k));
+                    self.hub.await_script(k);
+                    if !ok {
+                        self.hub.lock().bridge_err = "Chưa chép được mã. Bấm Chép lại mã.".into();
+                    }
+                }
+                Err(e) => (show, self.hub.lock().bridge_err) = (false, e),
+            }
+        }
+        if show {
+            let _ = open::that_detached(crate::bridge::NEW);
+        }
+        if !err.is_empty() {
+            ui.label(RichText::new(err).font(plain(11.0)).color(RED));
         }
         dirty
     }
@@ -930,13 +1016,7 @@ impl App {
                     self.cal_note.clear();
                 }
             });
-            for (i, t) in ["Trang vừa mở: bấm tên lịch ở cột trái.", "Tìm \"Địa chỉ bí mật ở định dạng iCal\".", "Bấm sao chép ở đó. Vòm tự nối."].iter().enumerate() {
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 19.0), Sense::hover());
-                let c = pos2(r.left() + 8.0, r.center().y);
-                ui.painter().circle_filled(c, 7.5, RAISED);
-                ui.painter().text(c, Align2::CENTER_CENTER, i + 1, strong(10.5), GOLD);
-                line(ui, pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, t, plain(12.0), SHELL, r.width() - 22.0);
-            }
+            steps(ui, &["Trang vừa mở: bấm tên lịch ở cột trái.", "Tìm \"Địa chỉ bí mật ở định dạng iCal\".", "Bấm sao chép ở đó. Vòm tự nối."]);
             ui.horizontal(|ui| {
                 note(ui, "Không tự nhận?");
                 let r = ui.add(TextEdit::singleline(&mut self.cal_in).password(true).hint_text(RichText::new("Dán link vào đây rồi Enter").color(DIM)).desired_width(170.0).margin(vec2(8.0, 3.0)));

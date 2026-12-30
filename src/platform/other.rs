@@ -27,6 +27,7 @@ pub fn installed() -> Option<bool> { None }
 pub fn protect(b: &[u8]) -> Option<Vec<u8>> { Some(b.to_vec()) }
 pub fn unprotect(b: &[u8]) -> Option<Vec<u8>> { Some(b.to_vec()) }
 pub fn copy_files(_: &[PathBuf]) -> bool { false }
+pub fn copy_text(_: &str) -> bool { false }
 pub fn clipboard_text() -> Option<String> { None }
 pub fn memory() -> (f64, f64) { (0.0, 0.0) }
 pub fn fullscreen() -> bool { false }

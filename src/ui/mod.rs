@@ -3,7 +3,7 @@ mod probe;
 mod pet;
 mod tabs;
 
-use crate::{google::Account, core::{lrc, timer::{Mode, Timer}}, live::{Hub, Media, Power, Toast}, platform, store::{self, Data, PetWhen, Settings, Tab}, update::{self, Update}};
+use crate::{bridge::Bridge, google::Account, core::{lrc, timer::{Mode, Timer}}, live::{Hub, Media, Power, Toast}, platform, store::{self, Data, PetWhen, Settings, Tab}, update::{self, Update}};
 use chrono::{Local, Timelike};
 use egui::{vec2, Align2, Color32, Context, Event, Key, Pos2, Rect, TextureHandle, Ui, Vec2};
 use pet::{Mood, Pet};
@@ -284,6 +284,9 @@ impl App {
             Some(dir) => app.demo = Some(Demo::fill(&mut app, dir)),
             None => {
                 app.hub.start(rx);
+                if let (Some(url), Some(key)) = (store::open_key(&app.set.script_url_sealed), store::open_key(&app.set.script_key_sealed)) {
+                    app.hub.lock().bridge = Some(std::sync::Arc::new(Bridge { url, key }));
+                }
                 if let Some(t) = store::open_key(&app.set.google_token_sealed) {
                     let secret = store::open_key(&app.set.google_secret_sealed).unwrap_or_default();
                     app.hub.google_start(std::sync::Arc::new(Account::new(Default::default(), app.set.google_id.clone(), secret, t)));
@@ -427,6 +430,11 @@ impl App {
             if let Some(t) = l.google_new.take() {
                 self.set.google_token_sealed = store::seal_key(&t);
                 self.set_dirty = true;
+            }
+            if let Some(url) = l.bridge_new.take() {
+                self.set.script_url_sealed = store::seal_key(&url);
+                self.set_dirty = true;
+                l.toast(Toast::Info { title: "Đã nối, thêm lịch được rồi".into(), detail: "Gõ ở tab Hôm nay, ví dụ: mai 9h họp".into() });
             }
             if std::mem::take(&mut l.google_lost) {
                 self.set.google_token_sealed.clear();

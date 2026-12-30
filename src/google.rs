@@ -327,7 +327,7 @@ fn base64url(b: &[u8]) -> String {
     }).collect()
 }
 
-fn random() -> R<String> {
+pub fn random() -> R<String> {
     let mut b = [0u8; 32];
     getrandom::getrandom(&mut b).map_err(|_| Fail::Other("Windows không tạo được số ngẫu nhiên.".into()))?;
     Ok(base64url(&b))
@@ -466,18 +466,26 @@ impl Hub {
     }
 
     pub fn google_add(&self, typed: String, title: String, start: NaiveDateTime, end: NaiveDateTime) {
-        let Some(a) = self.lock().google.clone() else { return };
+        let (a, b) = { let l = self.lock(); (l.google.clone(), l.bridge.clone()) };
+        if a.is_none() && b.is_none() {
+            return;
+        }
         self.lock().adding = true;
         self.go(move |h| {
-            let r = a.add(&title, start, end);
+            let r = match (&a, &b) {
+                (Some(a), _) => a.add(&title, start, end).map_err(|e| e.text()),
+                (_, Some(b)) => b.add(&title, start, end),
+                _ => return,
+            };
             h.set(|l| {
                 l.adding = false;
                 match r {
-                    Ok(_) => {
+                    Ok(e) => {
                         l.google_poke = true;
+                        l.sent_event(e);
                         l.toast(Toast::Info { title: "Đã lên Google Calendar".into(), detail: format!("{} {}", start.format("%H:%M %d/%m"), title) });
                     }
-                    Err(e) => l.add_failed = Some((typed, e.text())),
+                    Err(e) => l.add_failed = Some((typed, e)),
                 }
             });
         });

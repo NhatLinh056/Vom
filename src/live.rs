@@ -1,5 +1,5 @@
 //! What the machine is doing right now. Background threads write it, the notch draws it.
-use crate::{core::{ics::{self, Event}, lrc::Line}, google::Account, net::Weather, platform};
+use crate::{bridge::Bridge, core::{ics::{self, Event}, lrc::Line}, google::Account, net::Weather, platform};
 use std::{collections::VecDeque, sync::{mpsc, Arc, Mutex, MutexGuard}, time::{Duration, Instant}};
 
 #[derive(Clone, Default, PartialEq)]
@@ -118,6 +118,16 @@ pub struct Live {
     pub google_new: Option<String>,
     pub google_lost: bool,
     pub google_poke: bool,
+    /// The person's own script on Google that writes events down, and the steps of finding it.
+    pub bridge: Option<Arc<Bridge>>,
+    pub bridge_wait: bool,
+    pub bridge_busy: bool,
+    pub bridge_round: u64,
+    pub bridge_err: String,
+    /// The script's address, to keep.
+    pub bridge_new: Option<String>,
+    /// Added from here and not yet seen in the calendars, which take a while to show it.
+    sent: Vec<Event>,
     pub adding: bool,
     /// What was typed, and why it didn't reach Google.
     pub add_failed: Option<(String, String)>,
@@ -170,9 +180,18 @@ impl Live {
         self.google_events = v;
         self.mix_events();
     }
+    /// Shows an event at once instead of when the calendar comes round to it.
+    pub fn sent_event(&mut self, e: Event) {
+        self.sent.push(e);
+        self.mix_events();
+    }
     /// One list out of every source. The same calendar connected both ways shows once.
     fn mix_events(&mut self) {
         let mut v: Vec<Event> = self.google_events.iter().chain(self.feeds.iter().flat_map(|f| f.events.iter())).cloned().collect();
+        // Once a calendar has it, the calendar decides: deleted there, it is gone here too.
+        let same = |a: &Event, b: &Event| (a.start, a.end, a.title.trim()) == (b.start, b.end, b.title.trim());
+        self.sent.retain(|e| !v.iter().any(|x| same(x, e)));
+        v.extend(self.sent.iter().cloned());
         // Google's copy carries a link, so it sorts ahead of its twin and is the one kept.
         v.sort_by(|a, b| (a.start, !a.all_day, &a.title, a.end, a.link.is_empty()).cmp(&(b.start, !b.all_day, &b.title, b.end, b.link.is_empty())));
         v.dedup_by(|b, a| b.link.is_empty() && (a.start, a.end, a.all_day, &a.title) == (b.start, b.end, b.all_day, &b.title));
@@ -577,6 +596,13 @@ mod tests {
         let mut l = Live { feeds: vec![Feed { id: 1, mark: 1, size: 9, events: Arc::new(vec![e("A", 9, ""), e("C", 8, "")]) }], ..Default::default() };
         l.set_google_events(vec![e("A", 9, "x"), e("B", 9, "y")]);
         assert_eq!(l.events.iter().map(|e| (e.title.as_str(), e.link.as_str())).collect::<Vec<_>>(), [("C", ""), ("A", "x"), ("B", "y")]);
+        l.set_google_events(vec![]);
+        assert_eq!(l.events.len(), 2);
+        // Added here: shows at once, once only, and goes when the calendar that had it drops it.
+        l.sent_event(e("D", 10, ""));
+        assert_eq!(l.events.len(), 3);
+        l.set_google_events(vec![e("D", 10, "z")]);
+        assert_eq!(l.events.len(), 3);
         l.set_google_events(vec![]);
         assert_eq!(l.events.len(), 2);
     }
