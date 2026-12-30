@@ -3,7 +3,9 @@
 ## 1.9.0
 
 - Tua nhạc ngay ở tab Nhà, bằng thanh giống tab Nhạc.
-- Cuộn chuột chuyển tab nhạy hơn: vuốt nhẹ trên touchpad cũng nhận, và không còn bị kẹt khi Windows tưởng phím Alt đang giữ.
+- Cuộn chuột ở đâu trên notch cũng chuyển tab, kể cả trên lời bài hát. Muốn xem câu khác thì kéo lời lên xuống. Danh sách dài thì cuộn hết rồi mới chuyển.
+- Chuyển tab chậm và êm hơn, vuốt nhẹ trên touchpad cũng nhận.
+- Có hình pin cạnh phần trăm pin laptop.
 - Trang Cài đặt có biểu tượng cho từng nhóm, các mục liên quan nằm chung một khung có tên.
 - Uống nước rời khỏi phần nhắc nhở, về mục Các tab. Tắt là hết cả ô đếm lẫn lời nhắc.
 

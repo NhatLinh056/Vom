@@ -106,8 +106,10 @@ pub struct App {
     leave_first: bool,
     /// The group of settings showing, and since when.
     section: (Section, f64),
-    /// Lists that need the wheel for themselves, as last drawn.
-    scrolls: Vec<Rect>,
+    /// Lists that need the wheel for themselves, as last drawn, and whether they can go up and down.
+    scrolls: Vec<(Rect, bool, bool)>,
+    /// Where the cursor was when the wheel last changed the tab.
+    rolled: Option<Pos2>,
     wheel: Wheel,
     renewed: bool,
     /// Rows in sight that it can fly between.
@@ -235,6 +237,7 @@ impl App {
             leave_first: false,
             section: (Section::General, -9.0),
             scrolls: vec![],
+            rolled: None,
             wheel: Wheel::default(),
             renewed: false,
             perches: Default::default(),
@@ -925,7 +928,8 @@ impl App {
         }
     }
 
-    /// The wheel goes from tab to tab, except over a list that needs it. Over the strip of tabs it always does.
+    /// The wheel goes from tab to tab, wherever the cursor is; only a list with more to
+    /// show keeps it until its end.
     fn wheel_tabs(&mut self, ui: &Ui, now: f64) {
         let lists = std::mem::take(&mut self.scrolls);
         if !self.open || self.warm < 10 && self.demo.is_none() {
@@ -949,7 +953,9 @@ impl App {
         if !strip && !self.set.wheel_tabs {
             return;
         }
-        let own = !strip && at.is_some_and(|p| lists.iter().any(|r| r.contains(p)));
+        // Rolling on from tab to tab with the cursor at rest, a list that comes under it is only passed by.
+        self.rolled = self.rolled.filter(|from| at.is_some_and(|p| p.distance(*from) < 4.0));
+        let own = !strip && self.rolled.is_none() && at.is_some_and(|p| lists.iter().any(|(r, up, down)| r.contains(p) && if by.y > 0.0 { *up } else { *down }));
         let step = self.wheel.turn(if strip { by.x + by.y } else { by.y }, own, now);
         if self.wheel.busy(now) {
             // Otherwise the tab just reached would start scrolling under the cursor.
@@ -960,6 +966,7 @@ impl App {
         let from = tabs.iter().position(|t| *t == self.tab).unwrap_or(tabs.len()) as i32;
         if let Some(t) = tabs.get((from + step).max(0) as usize).filter(|t| step != 0 && **t != self.tab) {
             self.go(*t, now);
+            self.rolled = at;
         }
     }
 
@@ -972,7 +979,7 @@ impl App {
                 let on = self.tab == t;
                 let id = ui.id().with(("tab", t));
                 // The chosen tab opens out to show its name; the others are just icons.
-                let k = ui.ctx().animate_bool_with_time_and_easing(id, on, 0.2, ease);
+                let k = ui.ctx().animate_bool_with_time_and_easing(id, on, 0.28, ease);
                 let g = ui.fonts(|f| f.layout_no_wrap(name_of(t).into(), strong(11.5), GOLD));
                 let (r, _) = ui.allocate_exact_size(vec2(27.0 + (g.size().x + 5.0) * k, 22.0), egui::Sense::hover());
                 let resp = ui.interact(r, id.with("hit"), egui::Sense::click());
@@ -1002,7 +1009,10 @@ impl App {
                 if let Some(b) = l.power {
                     let c = if b.plugged { GREEN } else if b.percent <= 20 { RED } else { DIM };
                     ui.add_space(3.0);
-                    ui.label(egui::RichText::new(format!("{}%", b.percent)).font(plain(11.0)).color(c));
+                    ui.label(egui::RichText::new(format!("{}%", b.percent)).font(plain(11.0)).color(c)).on_hover_text(if b.plugged { "Pin laptop, đang cắm sạc" } else { "Pin laptop" });
+                    ui.add_space(3.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(if b.plugged { 27.0 } else { 19.0 }, 22.0), egui::Sense::hover());
+                    battery(ui.painter(), r, b.percent as f32 / 100.0, b.plugged, c);
                 }
                 if let Some(b) = l.headset {
                     let c = if b <= 20 { RED } else { DIM };
@@ -1042,7 +1052,7 @@ impl App {
     fn draw_page(&mut self, ui: &mut Ui, now: f64, turn: (f64, f32)) {
         // Columns come in one after another; `fields` reads when it all began.
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("entered"), (turn.0.max(self.opened), turn.1 * if turn.0 >= self.opened { 1.0 } else { 0.0 })));
-        let k = ease(((now - turn.0) / 0.18) as f32);
+        let k = ease(((now - turn.0) / 0.28) as f32);
         let area = ui.available_rect_before_wrap().translate(vec2(turn.1 * 14.0 * (1.0 - k), 0.0));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(self.tab));
         c.multiply_opacity(k);
@@ -1063,6 +1073,8 @@ struct Wheel {
 }
 
 impl Wheel {
+    /// Seconds between one tab and the next.
+    const PACE: f64 = 0.28;
     /// How many tabs to move, given how far the wheel went and whether a list under the cursor wants it.
     fn turn(&mut self, by: f32, list: bool, now: f64) -> i32 {
         if by == 0.0 {
@@ -1080,9 +1092,13 @@ impl Wheel {
             self.sum = 0.0;
         }
         self.sum += by;
+        // One tab at a time, each given the time to come in.
+        if now - self.stepped < Self::PACE {
+            self.sum = 0.0;
+            return 0;
+        }
         // A touchpad sends a flood of small turns: the first tab comes at a light stroke, the rest one at a time.
-        if self.sum.abs() < if self.moved { 0.99 } else { 0.25 } || now - self.stepped < 0.12 {
-            self.sum = self.sum.clamp(-1.0, 1.0);
+        if self.sum.abs() < if self.moved { 0.99 } else { 0.25 } {
             return 0;
         }
         let step = if self.sum > 0.0 { -1 } else { 1 };
@@ -1101,13 +1117,13 @@ mod wheel_tests {
     fn wheel_steps() {
         let mut w = Wheel { turned: -9.0, stepped: -9.0, ..Default::default() };
         // One notch, one tab; down is onwards.
-        assert_eq!([w.turn(-1.0, false, 1.0), w.turn(0.0, false, 1.1), w.turn(-1.0, false, 1.2), w.turn(1.0, false, 1.4)], [1, 0, 1, -1]);
+        assert_eq!([w.turn(-1.0, false, 1.0), w.turn(-1.0, false, 1.1), w.turn(0.0, false, 1.2), w.turn(-1.0, false, 1.3), w.turn(1.0, false, 1.6)], [1, 0, 0, 1, -1]);
         // Still turning when a list slides under the cursor: the tabs keep it. After a rest the list gets it.
-        assert_eq!([w.turn(-1.0, true, 1.6), w.turn(-1.0, true, 3.0), w.turn(-1.0, true, 3.2)], [1, 0, 0]);
+        assert_eq!([w.turn(-1.0, true, 1.9), w.turn(-1.0, true, 3.0), w.turn(-1.0, true, 3.2)], [1, 0, 0]);
         assert!(!w.busy(3.3));
         // A touchpad's small turns add up, but never race through the tabs.
         let steps: i32 = (0..60).map(|i| w.turn(-0.2, false, 5.0 + i as f64 * 0.01)).sum();
-        assert!((3..=5).contains(&steps), "{steps}");
+        assert!((2..=3).contains(&steps), "{steps}");
         // A light stroke on a touchpad is a third of a notch, and still moves one tab, once.
         let light: i32 = (0..7).map(|i| w.turn(-0.05, false, 9.0 + i as f64 * 0.01)).sum();
         assert_eq!(light, 1);
@@ -1121,7 +1137,7 @@ const PULSE: f32 = 3.0;
 /// Seconds an old message takes to fade.
 const FADE: f64 = 0.16;
 /// Seconds the tab just left takes to fade.
-const LEAVE: f64 = 0.16;
+const LEAVE: f64 = 0.24;
 /// Room for the tallest tab. The open window is cut to this once, so changing tabs never recuts it.
 const TALLEST: Vec2 = vec2(460.0, 268.0);
 
@@ -1748,6 +1764,7 @@ impl App {
             self.data.tasks.push(store::Task { title: "Gửi ảnh cho khách".into(), due: Some(wall - chrono::Duration::minutes(20)), done: false, reminded: true });
             self.set.pet = PetWhen::Open;
         }
+        self.hub.lock().power = Some(if d.step == 27 { Power { percent: 45, plugged: false } } else { Power { percent: 78, plugged: true } });
         self.section.0 = match d.step {
             17 | 18 => Section::Calendar,
             21..=26 => Section::ALL[d.step - 20],

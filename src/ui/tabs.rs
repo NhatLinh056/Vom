@@ -13,7 +13,7 @@ fn fields(ui: &mut Ui, widths: &[f32], gap: f32, mut f: impl FnMut(usize, &mut U
     for (i, w) in widths.iter().enumerate() {
         // The column nearest where the content comes from leads.
         let turn = if side < 0.0 { n - 1 - i } else { i };
-        let k = ease(((age - 0.03 * turn as f64) / 0.24) as f32);
+        let k = ease(((age - 0.03 * turn as f64) / 0.32) as f32);
         let r = Rect::from_min_max(pos2(x, area.top()), pos2((x + w).min(area.right()), area.bottom())).translate(vec2(0.0, 9.0 * (1.0 - k)));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("col", i)).layout(Layout::top_down(Align::Min)));
         c.multiply_opacity(k);
@@ -430,9 +430,7 @@ impl App {
         if l.lyrics.is_empty() {
             let t = if !self.set.lyrics { "Lời bài hát đang tắt trong Cài đặt." } else if l.lyrics_loading { "Đang tìm lời…" } else if l.plain_lyrics.is_empty() { "Không tìm thấy lời cho bài này." } else { "" };
             if t.is_empty() {
-                let list = ScrollArea::vertical().show(ui, |ui| ui.label(RichText::new(&l.plain_lyrics).font(plain(12.5))));
-                drop(l);
-                self.keeps_wheel(&list);
+                ScrollArea::vertical().show(ui, |ui| ui.label(RichText::new(&l.plain_lyrics).font(plain(12.5))));
             } else {
                 note(ui, t);
             }
@@ -467,17 +465,17 @@ impl App {
         let k = glide(ui.ctx(), id, to, 9.0);
         let at_line = k;
         let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-        // Scroll to look around, press a line to go there.
-        let resp = ui.interact(area, ui.id().with("lyrics"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        self.scrolls.push(area);
+        // Drag to look around, press a line to go there. The wheel is for the tabs, unless that is switched off.
+        let resp = ui.interact(area, ui.id().with("lyrics"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let now = ui.input(|i| i.time);
         if k != to {
             self.line_at = now;
         }
-        if resp.hovered() {
-            let by = ui.input(|i| i.smooth_scroll_delta.y);
+        if resp.hovered() || resp.dragged() {
+            let wheel = if self.set.wheel_tabs { 0.0 } else { ui.input(|i| i.smooth_scroll_delta.y) };
+            let by = wheel / 2.0 + resp.drag_delta().y;
             if by != 0.0 {
-                let at = k + self.peek.0 - by / step / 2.0;
+                let at = k + self.peek.0 - by / step;
                 self.peek = (at.clamp(0.0, l.lyrics.len() as f32 - 1.0) - k, now);
             }
         }
@@ -837,10 +835,12 @@ impl App {
         any
     }
 
-    /// Remembers a list that has more to show than fits: over it the wheel scrolls instead of changing tabs.
+    /// Remembers a list that has more to show than fits: over it the wheel scrolls until the end is
+    /// reached, and only then changes tabs.
     fn keeps_wheel<T>(&mut self, out: &egui::scroll_area::ScrollAreaOutput<T>) {
-        if out.content_size.y > out.inner_rect.height() + 1.0 {
-            self.scrolls.push(out.inner_rect);
+        let (at, end) = (out.state.offset.y, out.content_size.y - out.inner_rect.height());
+        if end > 1.0 {
+            self.scrolls.push((out.inner_rect, at > 1.0, at < end - 1.0));
         }
     }
 

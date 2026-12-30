@@ -440,6 +440,20 @@ pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
     }
 }
 
+/// A battery as full as it is, in the right end of `r`, with a bolt before it while it charges.
+pub fn battery(p: &egui::Painter, r: Rect, full: f32, plugged: bool, col: Color32) {
+    let y = r.center().y;
+    let body = Rect::from_center_size(Pos2::new(r.right() - 10.0, y), vec2(16.0, 9.0));
+    p.rect_stroke(body, 2.5, Stroke::new(1.2_f32, col), egui::StrokeKind::Inside);
+    p.rect_filled(Rect::from_center_size(Pos2::new(body.right() + 1.3, y), vec2(1.4, 3.6)), 0.7, col);
+    let inner = body.shrink(2.3);
+    p.rect_filled(Rect::from_min_size(inner.min, vec2(inner.width() * full.clamp(0.1, 1.0), inner.height())), 1.0, col);
+    if plugged {
+        let at = |x: f32, dy: f32| Pos2::new(body.left() - 5.0 + x, y + dy);
+        p.add(egui::Shape::line(vec![at(1.3, -4.2), at(-1.6, 0.5), at(1.6, -0.5), at(-1.3, 4.2)], Stroke::new(1.4_f32, col)));
+    }
+}
+
 pub fn icon_button(ui: &mut Ui, i: Icon, size: f32, name: &str, on: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     if resp.hovered() || resp.has_focus() {
