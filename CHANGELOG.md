@@ -1,5 +1,9 @@
 # Có gì mới
 
+## 1.9.1
+
+- Cuộn chuột trên lời bài hát lại là lướt lời, không chuyển tab nữa. Cuộn ở chỗ khác trên notch vẫn chuyển tab.
+
 ## 1.9.0
 
 - Tua nhạc ngay ở tab Nhà, bằng thanh giống tab Nhạc.

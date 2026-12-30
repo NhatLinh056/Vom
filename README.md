@@ -60,8 +60,8 @@ Không muốn cài thì tải **Vom.exe** và chạy thẳng. Từ bản 1.7, V�
 |---|---|
 | Mở, đóng notch | Rê chuột lên mép trên màn hình, rời chuột ra |
 | Mở và giữ | <kbd>Alt</kbd> + <kbd>`</kbd>, bấm lần nữa để đóng |
-| Chuyển tab | Bấm vào hình của tab, hoặc cuộn chuột ở bất cứ đâu trên notch |
-| Xem câu hát khác | Giữ chuột vào lời rồi kéo lên xuống |
+| Chuyển tab | Bấm vào hình của tab, hoặc cuộn chuột trên notch |
+| Xem câu hát khác | Cuộn chuột trên lời, hoặc giữ rồi kéo |
 | Ẩn, hiện, đổi chỗ các tab | Cài đặt (hình bánh răng), mục Các tab: bấm vào tab, hoặc kéo |
 | Tắt uống nước | Cài đặt, mục Các tab |
 | Lời bài hát bị lệch | Bấm vào câu đang hát, hoặc đổi sang bản lời khác |

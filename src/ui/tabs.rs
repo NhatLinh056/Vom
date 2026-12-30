@@ -430,7 +430,10 @@ impl App {
         if l.lyrics.is_empty() {
             let t = if !self.set.lyrics { "Lời bài hát đang tắt trong Cài đặt." } else if l.lyrics_loading { "Đang tìm lời…" } else if l.plain_lyrics.is_empty() { "Không tìm thấy lời cho bài này." } else { "" };
             if t.is_empty() {
-                ScrollArea::vertical().show(ui, |ui| ui.label(RichText::new(&l.plain_lyrics).font(plain(12.5))));
+                let list = ScrollArea::vertical().show(ui, |ui| ui.label(RichText::new(&l.plain_lyrics).font(plain(12.5))));
+                if list.content_size.y > list.inner_rect.height() + 1.0 {
+                    self.scrolls.push((list.inner_rect, true, true));
+                }
             } else {
                 note(ui, t);
             }
@@ -465,15 +468,16 @@ impl App {
         let k = glide(ui.ctx(), id, to, 9.0);
         let at_line = k;
         let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-        // Drag to look around, press a line to go there. The wheel is for the tabs, unless that is switched off.
+        // Scroll or drag to look around, press a line to go there. The wheel stays here even at either end:
+        // someone reading on does not expect the page to turn.
         let resp = ui.interact(area, ui.id().with("lyrics"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        self.scrolls.push((area, true, true));
         let now = ui.input(|i| i.time);
         if k != to {
             self.line_at = now;
         }
         if resp.hovered() || resp.dragged() {
-            let wheel = if self.set.wheel_tabs { 0.0 } else { ui.input(|i| i.smooth_scroll_delta.y) };
-            let by = wheel / 2.0 + resp.drag_delta().y;
+            let by = ui.input(|i| i.smooth_scroll_delta.y) / 2.0 + resp.drag_delta().y;
             if by != 0.0 {
                 let at = k + self.peek.0 - by / step;
                 self.peek = (at.clamp(0.0, l.lyrics.len() as f32 - 1.0) - k, now);

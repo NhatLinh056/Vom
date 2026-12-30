@@ -954,7 +954,8 @@ impl App {
             return;
         }
         // Rolling on from tab to tab with the cursor at rest, a list that comes under it is only passed by.
-        self.rolled = self.rolled.filter(|from| at.is_some_and(|p| p.distance(*from) < 4.0));
+        // After stopping there for a moment, the list gets the wheel.
+        self.rolled = self.rolled.filter(|from| now - self.wheel.turned < 0.8 && at.is_some_and(|p| p.distance(*from) < 4.0));
         let own = !strip && self.rolled.is_none() && at.is_some_and(|p| lists.iter().any(|(r, up, down)| r.contains(p) && if by.y > 0.0 { *up } else { *down }));
         let step = self.wheel.turn(if strip { by.x + by.y } else { by.y }, own, now);
         if self.wheel.busy(now) {
