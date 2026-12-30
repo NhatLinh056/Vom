@@ -78,6 +78,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: vom
@@ -86,8 +87,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           V: ${{ needs.build.outputs.version }}
         run: |
+          awk -v v="## $V" '$0==v{on=1;next} /^## /{on=0} on' CHANGELOG.md > notes.md
           printf '%s\n\n%s\n\n%s\n' \
             'Tải **Vom-Setup.exe** rồi mở để cài. **Vom.exe** là bản chạy thẳng, không cần cài.' \
             'Vòm chưa có chữ ký số nên Windows có thể hiện "Windows protected your PC": bấm **More info**, rồi **Run anyway**.' \
-            'Ai đang dùng Vòm từ bản 1.7 trở đi thì app tự lên bản mới.' > notes.md
+            'Ai đang dùng Vòm từ bản 1.7 trở đi thì app tự lên bản mới.' >> notes.md
           gh release create "v$V" out/Vom.exe out/Vom-Setup.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Vòm $V" --notes-file notes.md

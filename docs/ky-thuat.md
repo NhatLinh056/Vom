@@ -40,7 +40,7 @@ Vòm vẽ bằng Direct3D 11. Máy nào không hiện được hình thì Vòm t
 
 Mỗi lần đẩy mã lên `main`, GitHub chạy test, dựng app và bộ cài, rồi cài, mở, cài đè và gỡ thử trên một máy Windows.
 
-Để phát hành: sửa `version` trong `Cargo.toml`, đẩy lên `main`, vào [Actions > Dựng Vòm](https://github.com/NhatLinh056/Vom/actions/workflows/build.yml), bấm **Run workflow**. Bước thử hỏng thì không có bản nào được phát hành.
+Để phát hành: sửa `version` trong `Cargo.toml`, ghi điểm mới vào `CHANGELOG.md`, đẩy lên `main`, vào [Actions > Dựng Vòm](https://github.com/NhatLinh056/Vom/actions/workflows/build.yml), bấm **Run workflow**. Bước thử hỏng thì không có bản nào được phát hành.
 
 ## Tự cập nhật
 

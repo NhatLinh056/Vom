@@ -159,17 +159,22 @@ pub fn paint_glow(p: &egui::Painter, cx: f32, w: f32, h: f32, r: f32, color: Col
 
 /// A switch with its label, the whole row clickable.
 pub fn switch(ui: &mut Ui, on: &mut bool, text: &str) -> bool {
-    let (r, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click());
+    knob(ui, r, resp, on, text)
+}
+
+/// The sliding knob at the right end of `r`, with what it is for in the rest of the row.
+pub fn knob(ui: &Ui, r: Rect, mut resp: Response, on: &mut bool, text: &str) -> bool {
     if resp.clicked() {
         *on ^= true;
         resp.mark_changed();
     }
     let k = ui.ctx().animate_bool_with_time(resp.id, *on, 0.15);
-    let t = Rect::from_min_size(Pos2::new(r.left(), r.center().y - 7.0), vec2(25.0, 14.0));
+    let t = Rect::from_min_size(Pos2::new(r.right() - 27.0, r.center().y - 7.5), vec2(27.0, 15.0));
     let bg: Color32 = egui::lerp(egui::Rgba::from(if resp.hovered() { Color32::from_rgb(78, 67, 56) } else { RAISED })..=egui::Rgba::from(GOLD), k).into();
     ui.painter().rect_filled(t, 7, bg);
-    ui.painter().circle_filled(Pos2::new(t.left() + 7.0 + 11.0 * k, t.center().y), 4.8, if *on { BLACK } else { DIM });
-    line(ui, Pos2::new(t.right() + 8.0, r.center().y), Align2::LEFT_CENTER, text, plain(12.5), SHELL, r.right() - t.right() - 8.0);
+    ui.painter().circle_filled(Pos2::new(t.left() + 7.5 + 12.0 * k, t.center().y), 5.2, if *on { BLACK } else { DIM });
+    line(ui, r.left_center(), Align2::LEFT_CENTER, text, plain(12.5), SHELL, t.left() - r.left() - 8.0);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *on, text));
     resp.changed()
 }

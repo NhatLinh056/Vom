@@ -60,9 +60,11 @@ Không muốn cài thì tải **Vom.exe** và chạy thẳng. Từ bản 1.7, V�
 |---|---|
 | Mở, đóng notch | Rê chuột lên mép trên màn hình, rời chuột ra |
 | Mở và giữ | <kbd>Alt</kbd> + <kbd>`</kbd>, bấm lần nữa để đóng |
-| Ẩn, hiện, đổi chỗ các tab | Cài đặt (hình bánh răng): bấm vào tab, hoặc kéo |
+| Chuyển tab | Bấm vào hình của tab, hoặc cuộn chuột trên notch |
+| Ẩn, hiện, đổi chỗ các tab | Cài đặt (hình bánh răng), mục Tab và Đóm: bấm vào tab, hoặc kéo |
+| Tắt nhắc uống nước | Cài đặt, mục Nhắc nhở |
 | Lời bài hát bị lệch | Bấm vào câu đang hát, hoặc đổi sang bản lời khác |
-| Nối Google Calendar | Cài đặt, "Kết nối Google Calendar" ([từng bước](docs/lich-google.md)) |
+| Nối Google Calendar | Cài đặt, mục Lịch Google ([từng bước](docs/lich-google.md)) |
 
 ## Hỏi đáp
 

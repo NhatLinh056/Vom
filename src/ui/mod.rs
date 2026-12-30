@@ -9,6 +9,7 @@ use egui::{vec2, Align2, Color32, Context, Event, Key, Pos2, Rect, TextureHandle
 use pet::{Mood, Pet};
 use std::{cell::Cell, collections::HashSet, path::PathBuf, time::{Duration, Instant}};
 use style::*;
+use tabs::Section;
 
 /// The window never changes size; the visible notch is drawn inside it.
 pub const WINDOW: Vec2 = vec2(540.0, 340.0);
@@ -103,6 +104,11 @@ pub struct App {
     calm_at: f64,
     /// The cursor is still where it pressed a message, which is no wish to open the notch.
     leave_first: bool,
+    /// The group of settings showing, and since when.
+    section: (Section, f64),
+    /// Lists that need the wheel for themselves, as last drawn.
+    scrolls: Vec<Rect>,
+    wheel: Wheel,
     renewed: bool,
     /// Rows in sight that it can fly between.
     perches: std::cell::RefCell<Vec<Rect>>,
@@ -227,6 +233,9 @@ impl App {
             away: false,
             calm_at: 0.0,
             leave_first: false,
+            section: (Section::General, -9.0),
+            scrolls: vec![],
+            wheel: Wheel::default(),
             renewed: false,
             perches: Default::default(),
             pet_seen: 0.0,
@@ -394,7 +403,7 @@ impl App {
         }
         self.nag(now, every, wall);
         self.check_saves();
-        let every = self.set.water_every_min as f64 * 60.0;
+        let every = if self.set.water { self.set.water_every_min as f64 * 60.0 } else { 0.0 };
         if every > 0.0 && now - self.water_at >= every {
             self.water_at = now;
             if self.data.water_today() < self.set.water_goal {
@@ -915,8 +924,40 @@ impl App {
         }
     }
 
+    /// The wheel goes from tab to tab, except over a list that needs it.
+    fn wheel_tabs(&mut self, ui: &Ui, now: f64) {
+        let lists = std::mem::take(&mut self.scrolls);
+        if !self.open || !self.set.wheel_tabs || self.warm < 10 && self.demo.is_none() {
+            return;
+        }
+        let (by, at) = ui.input(|i| {
+            let by: f32 = i.events.iter().map(|e| match e {
+                Event::MouseWheel { unit, delta, modifiers } if !modifiers.any() => match unit {
+                    egui::MouseWheelUnit::Point => delta.y / 40.0,
+                    egui::MouseWheelUnit::Line => delta.y,
+                    egui::MouseWheelUnit::Page => delta.y.signum(),
+                },
+                _ => 0.0,
+            }).sum();
+            (by, i.pointer.hover_pos())
+        });
+        let own = at.is_some_and(|p| lists.iter().any(|r| r.contains(p)));
+        let step = self.wheel.turn(by, own, now);
+        if self.wheel.busy(now) {
+            // Otherwise the tab just reached would start scrolling under the cursor.
+            ui.ctx().input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+        }
+        let tabs: Vec<Tab> = self.set.shown().collect();
+        // Settings stand after the last tab.
+        let from = tabs.iter().position(|t| *t == self.tab).unwrap_or(tabs.len()) as i32;
+        if let Some(t) = tabs.get((from + step).max(0) as usize).filter(|_| step != 0) {
+            self.go(*t, now);
+        }
+    }
+
     fn draw_open(&mut self, ui: &mut Ui, now: f64) {
         self.perches.borrow_mut().clear();
+        self.wheel_tabs(ui, now);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             for t in self.set.shown().collect::<Vec<_>>() {
@@ -1007,6 +1048,65 @@ impl App {
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(self.tab));
         c.multiply_opacity(k);
         self.draw_tab(&mut c, now);
+    }
+}
+
+/// Turns of the mouse wheel, made into steps from tab to tab.
+#[derive(Default)]
+struct Wheel {
+    sum: f32,
+    /// When it last turned, when it last changed the tab, and whether this turn belongs to the tabs.
+    turned: f64,
+    stepped: f64,
+    ours: bool,
+}
+
+impl Wheel {
+    /// How many tabs to move, given how far the wheel went and whether a list under the cursor wants it.
+    fn turn(&mut self, by: f32, list: bool, now: f64) -> i32 {
+        if by == 0.0 {
+            return 0;
+        }
+        // Whoever has the wheel keeps it until it rests, whatever comes under the cursor meanwhile.
+        if now - self.turned > 0.4 {
+            (self.sum, self.ours) = (0.0, !list);
+        }
+        self.turned = now;
+        if !self.ours {
+            return 0;
+        }
+        if self.sum * by < 0.0 {
+            self.sum = 0.0;
+        }
+        self.sum += by;
+        // A touchpad sends a flood of small turns; one tab at a time is all anyone can follow.
+        if self.sum.abs() < 0.99 || now - self.stepped < 0.12 {
+            self.sum = self.sum.clamp(-1.0, 1.0);
+            return 0;
+        }
+        let step = if self.sum > 0.0 { -1 } else { 1 };
+        (self.sum, self.stepped) = (0.0, now);
+        step
+    }
+    fn busy(&self, now: f64) -> bool {
+        self.ours && now - self.turned < 0.4
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::Wheel;
+    #[test]
+    fn wheel_steps() {
+        let mut w = Wheel { turned: -9.0, stepped: -9.0, ..Default::default() };
+        // One notch, one tab; down is onwards.
+        assert_eq!([w.turn(-1.0, false, 1.0), w.turn(0.0, false, 1.1), w.turn(-1.0, false, 1.2), w.turn(1.0, false, 1.4)], [1, 0, 1, -1]);
+        // Still turning when a list slides under the cursor: the tabs keep it. After a rest the list gets it.
+        assert_eq!([w.turn(-1.0, true, 1.6), w.turn(-1.0, true, 3.0), w.turn(-1.0, true, 3.2)], [1, 0, 0]);
+        assert!(!w.busy(3.3));
+        // A touchpad's small turns add up, but never race through the tabs.
+        let steps: i32 = (0..60).map(|i| w.turn(-0.2, false, 5.0 + i as f64 * 0.01)).sum();
+        assert!((3..=5).contains(&steps), "{steps}");
     }
 }
 
@@ -1540,10 +1640,11 @@ struct Demo {
     asked: bool,
 }
 
-const SHOTS: [(&str, Option<Tab>); 21] = [
+const SHOTS: [(&str, Option<Tab>); 28] = [
     ("01-ranh", None), ("02-loi-nhac", None), ("03-am-luong", None), ("04-hen-gio", None),
     ("05-nha", Some(Tab::Home)), ("06-nhac", Some(Tab::Music)), ("07-hom-nay", Some(Tab::Today)), ("08-hen-gio", Some(Tab::Timer)),
     ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)), ("13-them-lich", Some(Tab::Today)), ("14-an-loi", Some(Tab::Music)), ("15-viec-tre", None), ("16-viec-tre-khi-nghe-nhac", None), ("17-viec-tre-hom-nay", Some(Tab::Today)), ("18-noi-lich", Some(Tab::Settings)), ("19-da-noi", Some(Tab::Settings)), ("20-an-nhac", None), ("21-tai-xong", None),
+    ("22-cai-tab", Some(Tab::Settings)), ("23-cai-bao", Some(Tab::Settings)), ("24-cai-nhac", Some(Tab::Settings)), ("25-cai-lich", Some(Tab::Settings)), ("26-cai-nhac-nho", Some(Tab::Settings)), ("27-cai-vom", Some(Tab::Settings)), ("28-nha-khong-nuoc", Some(Tab::Home)),
 ];
 
 impl Demo {
@@ -1641,6 +1742,16 @@ impl App {
             self.data.tasks.push(store::Task { title: "Gửi ảnh cho khách".into(), due: Some(wall - chrono::Duration::minutes(20)), done: false, reminded: true });
             self.set.pet = PetWhen::Open;
         }
+        self.section.0 = match d.step {
+            17 | 18 => Section::Calendar,
+            21..=26 => Section::ALL[d.step - 20],
+            _ => Section::General,
+        };
+        if d.step == 24 {
+            self.set.calendars.clear();
+            self.more_google = true;
+        }
+        (self.set.water, self.set.water_every_min) = (d.step != 27, if d.step == 25 { 60 } else { 0 });
         self.hub.lock().link_wait = d.step == 17;
         self.set.music_in_notch = d.step != 19;
         if d.step == 19 {

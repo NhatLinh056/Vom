@@ -55,6 +55,89 @@ fn mmss(s: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+/// The groups of the settings page.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Section { General, Tabs, Notices, Music, Calendar, Habits, About }
+
+impl Section {
+    pub const ALL: [Section; 7] = [Self::General, Self::Tabs, Self::Notices, Self::Music, Self::Calendar, Self::Habits, Self::About];
+    fn name(self) -> &'static str {
+        match self {
+            Self::General => "Chung",
+            Self::Tabs => "Tab và Đóm",
+            Self::Notices => "Thông báo",
+            Self::Music => "Nhạc",
+            Self::Calendar => "Lịch Google",
+            Self::Habits => "Nhắc nhở",
+            Self::About => "Về Vòm",
+        }
+    }
+}
+
+/// One row of the settings: what it is on the left, its control on the right.
+fn setting(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui)) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(label).layout(Layout::right_to_left(Align::Center)));
+    c.spacing_mut().item_spacing.x = 3.0;
+    control(&mut c);
+    line(ui, r.left_center(), Align2::LEFT_CENTER, label, plain(12.5), SHELL, (c.min_rect().left() - r.left() - 8.0).max(40.0));
+}
+
+/// A number to press up and down, or drag.
+fn stepper(ui: &mut Ui, v: &mut u32, range: std::ops::RangeInclusive<u32>, step: u32, unit: &str) -> bool {
+    let was = *v;
+    // From an odd place the first press goes to the nearest round one.
+    if ui.add(egui::Button::new("+").min_size(vec2(22.0, 20.0))).clicked() {
+        *v = (*v / step + 1) * step;
+    }
+    let speed = ((range.end() - range.start()) as f64 / 260.0).clamp(0.06, 1.0);
+    ui.add_sized(vec2(62.0, 20.0), egui::DragValue::new(v).speed(speed).range(range.clone()).suffix(unit));
+    if ui.add(egui::Button::new("−").min_size(vec2(22.0, 20.0))).clicked() {
+        *v = v.saturating_sub(1) / step * step;
+    }
+    *v = (*v).clamp(*range.start(), *range.end());
+    *v != was
+}
+
+fn number(ui: &mut Ui, label: &str, v: &mut u32, range: std::ops::RangeInclusive<u32>, step: u32, unit: &str) -> bool {
+    let mut change = false;
+    setting(ui, label, |ui| change = stepper(ui, v, range, step, unit));
+    change
+}
+
+/// A reminder that can be off, kept as 0, or come every so many minutes.
+fn timed(ui: &mut Ui, label: &str, v: &mut u32, range: std::ops::RangeInclusive<u32>, usual: u32) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click());
+    let mut on = *v > 0;
+    let mut change = knob(ui, r, resp, &mut on, label);
+    if change {
+        *v = if on { usual } else { 0 };
+    } else if on {
+        let room = Rect::from_min_max(r.min, r.max - vec2(35.0, 0.0));
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(room).id_salt(label).layout(Layout::right_to_left(Align::Center)));
+        c.spacing_mut().item_spacing.x = 3.0;
+        change = stepper(&mut c, v, range, 5, " phút");
+    }
+    change
+}
+
+/// A heading that folds what follows away, and back. True while it is unfolded.
+fn fold(ui: &mut Ui, open: &mut bool, text: &str) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    *open ^= resp.clicked();
+    let k = ui.ctx().animate_bool_with_time_and_easing(resp.id, *open, 0.15, ease);
+    ui.painter().rect_filled(r, 8, if resp.hovered() { RAISED } else { PANEL });
+    let c = if resp.hovered() || *open { SHELL } else { DIM };
+    line(ui, r.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, text, plain(12.0), c, r.width() - 90.0);
+    let x = r.right() - 14.0;
+    line(ui, pos2(x - 10.0, r.center().y), Align2::RIGHT_CENTER, if *open { "Thu gọn" } else { "Mở" }, plain(11.0), DIM, 60.0);
+    // The arrow turns over as it opens.
+    let tip = 2.5 * (1.0 - 2.0 * k);
+    ui.painter().line(vec![pos2(x - 4.0, r.center().y - tip), pos2(x, r.center().y + tip), pos2(x + 4.0, r.center().y - tip)], Stroke::new(1.5_f32, c));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, *open, text));
+    *open
+}
+
 fn chip(ui: &Ui, r: Rect, t: Tab, on: bool, hot: bool) {
     let k = ui.ctx().animate_bool_with_time(ui.id().with(("chip", t)), on, 0.15);
     ui.painter().rect_filled(r, 8, if hot { RAISED } else { PANEL.gamma_multiply(0.4 + 0.6 * k) });
@@ -128,6 +211,7 @@ impl App {
                 } else if self.set.city.is_empty() {
                     drop(l);
                     if ui.button("Chọn thành phố").clicked() {
+                        self.section.0 = Section::General;
                         self.go(Tab::Settings, now);
                     }
                 }
@@ -157,15 +241,17 @@ impl App {
                 }
                 let mut open: Vec<&Task> = self.data.tasks.iter().filter(|t| !t.done).collect();
                 open.sort_by_key(|t| (t.due.is_none(), t.due));
-                for t in open.iter().take(if next.is_some() { 1 } else { 2 }) {
+                for t in open.iter().take(if next.is_some() { 1 } else { 2 } + if self.set.water { 0 } else { 2 }) {
                     let due = t.due.map(|d| d.format("%H:%M ").to_string()).unwrap_or_default();
                     row(ui, &format!("{due}{}", t.title), plain(12.0), if t.late(wall) { RED } else { SHELL }).on_hover_text(&t.title);
                 }
                 if open.is_empty() && next.is_none() {
                     note(ui, "Không còn việc nào.");
                 }
-                ui.add_space(4.0);
-                self.water(ui, now);
+                if self.set.water {
+                    ui.add_space(4.0);
+                    self.water(ui, now);
+                }
             }
         });
     }
@@ -297,7 +383,9 @@ impl App {
         if l.lyrics.is_empty() {
             let t = if !self.set.lyrics { "Lời bài hát đang tắt trong Cài đặt." } else if l.lyrics_loading { "Đang tìm lời…" } else if l.plain_lyrics.is_empty() { "Không tìm thấy lời cho bài này." } else { "" };
             if t.is_empty() {
-                ScrollArea::vertical().show(ui, |ui| ui.label(RichText::new(&l.plain_lyrics).font(plain(12.5))));
+                let list = ScrollArea::vertical().show(ui, |ui| ui.label(RichText::new(&l.plain_lyrics).font(plain(12.5))));
+                drop(l);
+                self.keeps_wheel(&list);
             } else {
                 note(ui, t);
             }
@@ -334,6 +422,7 @@ impl App {
         let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
         // Scroll to look around, press a line to go there.
         let resp = ui.interact(area, ui.id().with("lyrics"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        self.scrolls.push(area);
         let now = ui.input(|i| i.time);
         if k != to {
             self.line_at = now;
@@ -435,7 +524,7 @@ impl App {
         let mut order: Vec<usize> = (0..self.data.tasks.len()).filter(|&i| day == today || self.data.tasks[i].due.is_some_and(|d| d.date() == day)).collect();
         order.sort_by_key(|&i| { let t = &self.data.tasks[i]; (t.done, t.due.is_none(), t.due) });
         let (mut flip, mut drop, mut later) = (None, None, None);
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        let list = ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             if day != today {
                 head(ui, &format!("{}, {}", net::weekday(day), day.format("%d/%m")));
             }
@@ -497,6 +586,7 @@ impl App {
                 if xr.clicked() { drop = Some(i) } else if resp.clicked() { flip = Some(i) }
             }
         });
+        self.keeps_wheel(&list);
         if let Some(i) = flip {
             self.data.tasks[i].done ^= true;
             if self.data.tasks[i].done {
@@ -650,7 +740,7 @@ impl App {
                 if ui.button("Chép tất cả").clicked() { copy = Some(self.data.shelf.clone()) }
             });
         });
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        let list = ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for (i, f) in self.data.shelf.iter().enumerate() {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, 32.0), Sense::click_and_drag());
                 ui.painter().rect_filled(r, 9, if resp.hovered() { RAISED } else { PANEL });
@@ -674,6 +764,7 @@ impl App {
                 }
             }
         });
+        self.keeps_wheel(&list);
         if let Some(i) = drop {
             if i == usize::MAX { self.data.shelf.clear() } else { self.data.shelf.remove(i); }
             self.touch(now);
@@ -688,6 +779,7 @@ impl App {
     pub fn take_client(&mut self, text: &str) -> bool {
         let (id, secret) = google::client(text);
         let any = id.is_some() || secret.is_some();
+        (self.section.0, self.more_google) = (Section::Calendar, true);
         self.client_note = if any { String::new() } else { "Chưa đúng. Client ID kết thúc bằng .apps.googleusercontent.com".into() };
         if let Some(id) = id {
             self.set.google_id = id;
@@ -698,6 +790,13 @@ impl App {
         any
     }
 
+    /// Remembers a list that has more to show than fits: over it the wheel scrolls instead of changing tabs.
+    fn keeps_wheel<T>(&mut self, out: &egui::scroll_area::ScrollAreaOutput<T>) {
+        if out.content_size.y > out.inner_rect.height() + 1.0 {
+            self.scrolls.push(out.inner_rect);
+        }
+    }
+
     /// Signing in to Google: first the person's own client ID and secret, then the browser.
     fn google_setting(&mut self, ui: &mut Ui) -> bool {
         let mut dirty = false;
@@ -705,7 +804,6 @@ impl App {
         let (has_id, has_secret) = (!self.set.google_id.is_empty(), !self.set.google_secret_sealed.is_empty());
         let mut bad = !say.is_empty();
         ui.horizontal(|ui| {
-            head(ui, "Thêm lịch từ Vòm");
             if on {
                 if ui.button("Đăng xuất").clicked() {
                     self.hub.google_stop();
@@ -732,7 +830,7 @@ impl App {
                     let typed = std::mem::take(&mut self.client_in);
                     dirty |= self.take_client(&typed);
                 }
-                if ui.button("Tạo").on_hover_text("Mở Google Cloud trong trình duyệt").clicked() {
+                if ui.button("Tạo mã").on_hover_text("Mở Google Cloud trong trình duyệt").clicked() {
                     let _ = open::that_detached(google::CONSOLE);
                 }
             }
@@ -740,14 +838,12 @@ impl App {
         if !self.client_note.is_empty() {
             (say, bad) = (self.client_note.clone(), true);
         } else if say.is_empty() {
-            say = if on { format!("Đã nối {cals} lịch, cập nhật 5 giây một lần. Thêm sự kiện ở tab Hôm nay.") } else { if has_id && has_secret { "Bấm đăng nhập, rồi cho phép trong trình duyệt." } else { "Cần tạo mã riêng trên Google, mất vài phút: bấm Tạo, tải file JSON về, kéo vào đây." }.into() };
+            say = if on { format!("Đã nối {cals} lịch, cập nhật 5 giây một lần. Thêm sự kiện ở tab Hôm nay.") } else { if has_id && has_secret { "Bấm đăng nhập, rồi cho phép trong trình duyệt." } else { "Cần tạo mã riêng trên Google, mất vài phút: bấm Tạo mã, tải file JSON về, kéo vào đây." }.into() };
         }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&say).font(plain(11.0)).color(if bad { RED } else { DIM }));
-            if say == google::NOT_ENABLED && ui.button("Bật").clicked() {
-                let _ = open::that_detached(google::ENABLE);
-            }
-        });
+        ui.label(RichText::new(&say).font(plain(11.5)).color(if bad { RED } else { DIM }));
+        if say == google::NOT_ENABLED && ui.button("Bật").clicked() {
+            let _ = open::that_detached(google::ENABLE);
+        }
         dirty
     }
 
@@ -757,6 +853,7 @@ impl App {
         let n = self.set.calendars.len();
         let (waiting, signed) = { let l = self.hub.lock(); (l.link_wait, l.google.is_some() || !self.set.google_token_sealed.is_empty()) };
         if signed && n == 0 {
+            head(ui, "Google Calendar");
             return self.google_setting(ui);
         }
         let mut connect = false;
@@ -772,7 +869,7 @@ impl App {
                     self.cal_note.clear();
                 }
             });
-            for (i, t) in ["Trang vừa mở, cột bên trái: bấm vào tên lịch muốn nối.", "Kéo xuống \"Địa chỉ bí mật ở định dạng iCal\" (Secret address).", "Bấm nút sao chép ở đó. Vòm tự nối, không cần dán."].iter().enumerate() {
+            for (i, t) in ["Trang vừa mở: bấm tên lịch ở cột trái.", "Kéo xuống \"Địa chỉ bí mật ở định dạng iCal\".", "Bấm sao chép ở đó. Vòm tự nối."].iter().enumerate() {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 19.0), Sense::hover());
                 let c = pos2(r.left() + 8.0, r.center().y);
                 ui.painter().circle_filled(c, 7.5, RAISED);
@@ -835,11 +932,8 @@ impl App {
         }
         // Adding events from Vòm needs a code of one's own from Google: worth it to few, so folded away.
         if !waiting {
-            let open = self.more_google || signed || !self.set.google_id.is_empty();
-            if !open {
-                let r = ui.add(egui::Label::new(RichText::new("Nâng cao: gõ trong Vòm để thêm lịch lên Google").font(plain(11.0)).color(DIM).underline()).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-                self.more_google = r.clicked();
-            } else {
+            ui.add_space(4.0);
+            if fold(ui, &mut self.more_google, "Nâng cao: thêm sự kiện từ Vòm") {
                 dirty |= self.google_setting(ui);
             }
         }
@@ -850,10 +944,10 @@ impl App {
     fn tab_picker(&mut self, ui: &mut Ui) -> bool {
         ui.horizontal(|ui| {
             head(ui, "Các tab");
-            note(ui, "bấm để ẩn hoặc hiện, kéo để đổi chỗ");
+            note(ui, "bấm để ẩn hiện, kéo để đổi chỗ");
         });
         let n = self.set.tabs.len();
-        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 40.0), Sense::hover());
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
         let w = area.width() / n as f32;
         let mut change = false;
         let mut lifted = None;
@@ -882,102 +976,165 @@ impl App {
     }
 
     fn settings(&mut self, ui: &mut Ui, now: f64) {
-        let mut dirty = false;
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            dirty |= self.tab_picker(ui);
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                head(ui, "Đóm");
-                for (w, t) in [(PetWhen::Open, "Khi mở notch"), (PetWhen::Always, "Luôn treo"), (PetWhen::Never, "Ẩn")] {
-                    let on = self.set.pet == w;
-                    if ui.add(egui::Button::new(RichText::new(t).color(if on { BLACK } else { SHELL })).fill(if on { GOLD } else { RAISED })).clicked() {
-                        self.set.pet = w;
-                        dirty = true;
-                    }
-                }
-            });
-            dirty |= self.calendar_setting(ui, now);
-            ui.add_space(4.0);
-            let screens = platform::monitors();
-            ui.columns(2, |c| {
-                let ui = &mut c[0];
-                let s = &mut self.set;
-                for (v, t) in [(&mut s.open_on_hover, "Rê chuột vào là mở"), (&mut s.hide_on_fullscreen, "Ẩn khi có app toàn màn hình"), (&mut s.popups, "Hiện âm lượng, sạc, tai nghe"), (&mut s.privacy_dots, "Chấm báo micro và camera"), (&mut s.lyrics, "Tìm lời bài hát trên LRCLIB"), (&mut s.lyrics_in_notch, "Hiện câu đang hát trên notch"), (&mut s.music_in_notch, "Hiện nhạc khi notch thu nhỏ"), (&mut s.pet_visits, "Đóm thỉnh thoảng ghé chơi"), (&mut s.downloads, "Báo khi tải file xong"), (&mut s.auto_update, "Tự cập nhật bản mới")] {
-                    dirty |= switch(ui, v, t);
-                }
-                if switch(ui, &mut s.autostart, "Chạy cùng Windows") {
-                    dirty = true;
-                    if !platform::set_autostart(s.autostart) {
-                        s.autostart ^= true;
-                        self.hub.lock().toast(Toast::Alarm { title: "Windows không cho đổi mục này".into(), detail: String::new() });
-                    }
-                }
-                let ui = &mut c[1];
-                let s = &mut self.set;
-                let mut num = |ui: &mut Ui, label: &str, v: &mut u32, range: std::ops::RangeInclusive<u32>, unit: &str| {
-                    ui.horizontal(|ui| {
-                        ui.label(label);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| dirty |= ui.add(egui::DragValue::new(v).speed(((range.end() - range.start()) as f64 / 260.0).clamp(0.06, 1.0)).range(range).suffix(unit)).changed());
-                    });
-                };
-                num(ui, "Phiên tập trung", &mut s.focus_min, 1..=180, " phút");
-                num(ui, "Nghỉ", &mut s.break_min, 1..=60, " phút");
-                num(ui, "Nhắc lại việc trễ", &mut s.nag_every_min, 0..=120, " phút");
-                num(ui, "Mục tiêu nước", &mut s.water_goal, 1..=16, " ly");
-                num(ui, "Nhắc nước (0 là tắt)", &mut s.water_every_min, 0..=240, " phút");
-                if screens > 1 {
-                    let mut m = s.monitor as u32 + 1;
-                    num(ui, "Màn hình", &mut m, 1..=screens as u32, "");
-                    s.monitor = m as usize - 1;
-                }
-                ui.horizontal(|ui| {
-                    ui.label("Thành phố");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let r = input(ui, &mut s.city, "Đà Nẵng", 96.0);
-                        if r.lost_focus() && r.ctx.input(|i| i.key_pressed(Key::Enter) || i.pointer.any_pressed()) {
-                            dirty = true;
-                            self.weather_at = Some(now);
-                            self.hub.fetch_weather(s.city.clone());
-                        }
-                    });
-                });
-            });
-            ui.add_space(6.0);
-            note(ui, "Alt+` để mở và giữ notch, bấm lần nữa để đóng. Dữ liệu chỉ nằm trên máy này.");
-            if now - self.ram.1 > 2.0 {
-                self.ram = (crate::platform::memory().0, now);
+        let area = ui.available_rect_before_wrap();
+        // Groups on the left, the chosen one on the right.
+        const SIDE: f32 = 96.0;
+        let h = (area.height() / Section::ALL.len() as f32).min(28.0);
+        for (i, s) in Section::ALL.into_iter().enumerate() {
+            let r = Rect::from_min_size(area.min + vec2(0.0, i as f32 * h), vec2(SIDE, h - 2.0));
+            let id = egui::Id::new(("section", i));
+            let resp = ui.interact(r, id, Sense::click());
+            let on = self.section.0 == s;
+            let k = ui.ctx().animate_bool_with_time(id, on, 0.15);
+            ui.painter().rect_filled(r, 8, RAISED.gamma_multiply(k.max(if resp.hovered() { 0.5 } else { 0.0 })));
+            line(ui, r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, s.name(), if on { strong(12.0) } else { plain(12.0) }, if on { GOLD } else if resp.hovered() { SHELL } else { DIM }, SIDE - 14.0);
+            if resp.clicked() && !on {
+                self.section = (s, now);
             }
-            note(ui, &format!("Vòm {}, vẽ bằng {}, đang dùng {:.0} MB RAM.", env!("CARGO_PKG_VERSION"), self.card, self.ram.0));
-            let state = self.hub.lock().update.clone();
-            match &state {
-                Update::Unknown => {}
-                Update::Busy => { note(ui, "Đang tìm bản mới…"); }
-                Update::Latest => { note(ui, "Đây là bản mới nhất."); }
-                Update::Ready(v) => { note(ui, &format!("Bản {} đã tải xong, Vòm tự mở lại lúc rảnh.", short(v))); }
-                Update::Failed(e) => { note(ui, &format!("Chưa cập nhật được. {e}")); }
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, s.name()));
+        }
+        let k = ease(((now - self.section.1) / 0.18) as f32);
+        let r = Rect::from_min_max(area.min + vec2(SIDE + 14.0, 0.0), area.max).translate(vec2(0.0, 7.0 * (1.0 - k)));
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("settings", self.section.0 as usize)));
+        c.multiply_opacity(k);
+        let out = ScrollArea::vertical().auto_shrink(false).show(&mut c, |ui| {
+            // Room for the scroll bar, so it never lies on a switch.
+            ui.set_max_width(ui.available_width() - 8.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            match self.section.0 {
+                Section::General => self.set_general(ui, now),
+                Section::Tabs => self.set_tabs(ui),
+                Section::Notices => self.set_notices(ui),
+                Section::Music => self.set_music(ui),
+                Section::Calendar => self.calendar_setting(ui, now),
+                Section::Habits => self.set_habits(ui),
+                Section::About => self.set_about(ui, now),
             }
-            ui.horizontal(|ui| {
-                match state {
-                    Update::Ready(_) => if ui.button("Mở lại ngay").clicked() { update::restart(); }
-                    Update::Busy => {}
-                    _ => if ui.button("Tìm bản mới").clicked() { self.hub.go(|h| update::check(&h)) }
-                }
-                if matches!(self.hub.lock().update, Update::Failed(_)) && ui.button("Trang tải").clicked() {
-                    let _ = open::that_detached(update::PAGE);
-                }
-                if ui.button("Mở thư mục dữ liệu").clicked() {
-                    let _ = std::fs::create_dir_all(store::dir());
-                    let _ = open::that_detached(store::dir());
-                }
-                if ui.button("Thoát Vòm").clicked() {
-                    self.hub.set(|l| l.quit = true);
-                }
-            });
         });
-        if dirty {
+        self.keeps_wheel(&out);
+        if out.inner {
             self.set_dirty = true;
             self.push_prefs();
         }
     }
-}
 
+    fn set_general(&mut self, ui: &mut Ui, now: f64) -> bool {
+        let mut dirty = false;
+        let s = &mut self.set;
+        dirty |= switch(ui, &mut s.open_on_hover, "Rê chuột vào là mở");
+        dirty |= switch(ui, &mut s.wheel_tabs, "Cuộn chuột để chuyển tab");
+        dirty |= switch(ui, &mut s.hide_on_fullscreen, "Ẩn khi chơi game, xem phim toàn màn hình");
+        if switch(ui, &mut s.autostart, "Chạy cùng Windows") {
+            dirty = true;
+            if !platform::set_autostart(s.autostart) {
+                s.autostart ^= true;
+                self.hub.lock().toast(Toast::Alarm { title: "Windows không cho đổi mục này".into(), detail: String::new() });
+            }
+        }
+        let screens = platform::monitors() as u32;
+        if screens > 1 {
+            let mut m = s.monitor as u32 + 1;
+            dirty |= number(ui, "Hiện ở màn hình số", &mut m, 1..=screens, 1, "");
+            s.monitor = m as usize - 1;
+        }
+        setting(ui, "Thành phố để xem thời tiết", |ui| {
+            let r = input(ui, &mut s.city, "Đà Nẵng", 96.0);
+            if r.lost_focus() && r.ctx.input(|i| i.key_pressed(Key::Enter) || i.pointer.any_pressed()) {
+                dirty = true;
+                self.weather_at = Some(now);
+                self.hub.fetch_weather(s.city.clone());
+            }
+        });
+        ui.add_space(2.0);
+        note(ui, "Alt+` để mở và giữ notch, bấm lần nữa để đóng.");
+        dirty
+    }
+
+    fn set_tabs(&mut self, ui: &mut Ui) -> bool {
+        let mut dirty = self.tab_picker(ui);
+        ui.add_space(6.0);
+        head(ui, "Đóm, chiếc đèn lồng");
+        ui.horizontal(|ui| {
+            for (w, t) in [(PetWhen::Open, "Hiện khi mở notch"), (PetWhen::Always, "Luôn hiện"), (PetWhen::Never, "Ẩn")] {
+                let on = self.set.pet == w;
+                if ui.add(egui::Button::new(RichText::new(t).color(if on { BLACK } else { SHELL })).fill(if on { GOLD } else { RAISED })).clicked() {
+                    self.set.pet = w;
+                    dirty = true;
+                }
+            }
+        });
+        if self.set.pet != PetWhen::Never {
+            dirty |= switch(ui, &mut self.set.pet_visits, "Khoảng một tiếng ghé chơi một lần");
+        }
+        dirty
+    }
+
+    fn set_notices(&mut self, ui: &mut Ui) -> bool {
+        let s = &mut self.set;
+        let mut dirty = switch(ui, &mut s.popups, "Âm lượng, độ sáng, sạc, tai nghe");
+        dirty |= switch(ui, &mut s.downloads, "Tải file xong");
+        dirty |= switch(ui, &mut s.privacy_dots, "Chấm báo micro và camera đang bật");
+        dirty
+    }
+
+    fn set_music(&mut self, ui: &mut Ui) -> bool {
+        let s = &mut self.set;
+        let mut dirty = switch(ui, &mut s.music_in_notch, "Hiện nhạc khi notch thu nhỏ");
+        dirty |= switch(ui, &mut s.lyrics, "Tìm lời bài hát trên LRCLIB");
+        if s.lyrics && s.music_in_notch {
+            dirty |= switch(ui, &mut s.lyrics_in_notch, "Hiện câu đang hát trên notch");
+        }
+        dirty
+    }
+
+    fn set_habits(&mut self, ui: &mut Ui) -> bool {
+        let s = &mut self.set;
+        let mut dirty = switch(ui, &mut s.water, "Đếm nước uống ở tab Nhà");
+        if s.water {
+            dirty |= number(ui, "Mục tiêu mỗi ngày", &mut s.water_goal, 1..=16, 1, " ly");
+            dirty |= timed(ui, "Nhắc uống nước", &mut s.water_every_min, 5..=240, 60);
+        }
+        dirty |= timed(ui, "Nhắc lại việc đã trễ", &mut s.nag_every_min, 5..=120, 15);
+        dirty |= number(ui, "Một phiên tập trung", &mut s.focus_min, 1..=180, 5, " phút");
+        dirty |= number(ui, "Nghỉ giữa hai phiên", &mut s.break_min, 1..=60, 1, " phút");
+        dirty
+    }
+
+    fn set_about(&mut self, ui: &mut Ui, now: f64) -> bool {
+        let dirty = switch(ui, &mut self.set.auto_update, "Tự cập nhật bản mới");
+        let state = self.hub.lock().update.clone();
+        let say = match &state {
+            Update::Unknown => format!("Đang dùng bản {}.", short(update::VERSION)),
+            Update::Busy => "Đang tìm bản mới…".into(),
+            Update::Latest => format!("Bản {} là bản mới nhất.", short(update::VERSION)),
+            Update::Ready(v) => format!("Bản {} đã tải xong, Vòm tự mở lại lúc rảnh.", short(v)),
+            Update::Failed(e) => format!("Chưa cập nhật được. {e}"),
+        };
+        note(ui, &say);
+        ui.horizontal(|ui| {
+            match state {
+                Update::Ready(_) => if ui.button("Mở lại ngay").clicked() { update::restart(); }
+                Update::Busy => {}
+                _ => if ui.button("Tìm bản mới").clicked() { self.hub.go(|h| update::check(&h)) }
+            }
+            if matches!(self.hub.lock().update, Update::Failed(_)) && ui.button("Trang tải").clicked() {
+                let _ = open::that_detached(update::PAGE);
+            }
+        });
+        ui.add_space(6.0);
+        if now - self.ram.1 > 2.0 {
+            self.ram = (crate::platform::memory().0, now);
+        }
+        note(ui, &format!("Vẽ bằng {}, đang dùng {:.0} MB RAM. Dữ liệu chỉ nằm trên máy này.", self.card, self.ram.0));
+        ui.horizontal(|ui| {
+            if ui.button("Mở thư mục dữ liệu").clicked() {
+                let _ = std::fs::create_dir_all(store::dir());
+                let _ = open::that_detached(store::dir());
+            }
+            if ui.button("Thoát Vòm").clicked() {
+                self.hub.set(|l| l.quit = true);
+            }
+        });
+        dirty
+    }
+}

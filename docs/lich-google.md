@@ -2,7 +2,7 @@
 
 ## Xem lịch trong Vòm
 
-Trong Cài đặt của Vòm, bấm **Kết nối Google Calendar**. Trang cài đặt lịch của Google mở ra:
+Trong Cài đặt của Vòm, mở mục **Lịch Google**, bấm **Kết nối Google Calendar**. Trang cài đặt lịch của Google mở ra:
 
 1. Ở cột bên trái, bấm vào tên lịch muốn nối.
 2. Kéo xuống gần cuối trang, tìm **Địa chỉ bí mật ở định dạng iCal**.
@@ -18,7 +18,7 @@ Vòm chỉ xem bộ nhớ tạm trong lúc chờ bạn sao chép, tối đa 5 ph
 
 Phần này cần một ứng dụng Google của riêng bạn:
 
-1. Trong Cài đặt, bấm dòng **Nâng cao**, rồi **Tạo**.
+1. Trong Cài đặt, mục Lịch Google, bấm dòng **Nâng cao**, rồi **Tạo mã**. Bấm dòng đó lần nữa để thu gọn.
 2. Trên trang Google Cloud, tạo dự án và chọn loại **Desktop app**.
 3. Kéo file JSON tải về vào Cài đặt của Vòm.
 4. Bấm **Đăng nhập Google**.
