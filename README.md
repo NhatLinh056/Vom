@@ -1,78 +1,95 @@
+<div align="center">
+
+<img src="docs/hinh/icon.png" width="88" alt="">
+
 # Vòm
 
-App "notch" ở mép trên màn hình cho Windows 10/11, viết bằng Rust. Rê chuột lên để mở, rời chuột để đóng, Alt+` để mở và giữ, bấm lần nữa để đóng.
+**Chiếc notch nhỏ ở mép trên màn hình Windows: nhạc và lời bài hát, việc cần làm, lịch, hẹn giờ, và một chú đèn lồng tên Đóm.**
 
-![Tab Nhà của Vòm](assets/nha.png)
+[**Tải về cho Windows 10/11**](https://github.com/NhatLinh056/Vom/releases/latest) · [Cách dùng](#cách-dùng) · [Hỏi đáp](#hỏi-đáp)
 
-## Cài đặt
+<img src="docs/hinh/nha.png" width="720" alt="Notch đang mở ở tab Nhà: ngày dương và âm lịch, thời tiết, bài đang phát, việc sắp tới và số ly nước đã uống">
 
-Vào [trang phát hành](https://github.com/NhatLinh056/Vom/releases/latest), tải một trong hai:
+</div>
 
-- **Vom-Setup.exe**: bộ cài. Chỉ cài cho tài khoản đang dùng, không cần quyền quản trị, gỡ trong Settings > Apps như app khác.
-- **Vom.exe**: bản chạy thẳng, để đâu cũng được.
+## Vòm làm được gì
 
-Vòm chưa có chữ ký số nên Windows có thể hiện "Windows protected your PC". Bấm **More info**, rồi **Run anyway**.
+<table>
+<tr>
+<td width="50%"><img src="docs/hinh/nhac.png" alt="Tab Nhạc với lời bài hát"><br><b>Nhạc</b><br>Điều khiển bài đang phát, lời chạy theo nhạc. Bấm vào một câu để tua tới đó, nếu app nhạc cho phép.</td>
+<td width="50%"><img src="docs/hinh/hom-nay.png" alt="Tab Hôm nay với việc cần làm và lịch tháng"><br><b>Hôm nay</b><br>Gõ "mai 9h nộp bài" là có nhắc việc. Lịch tháng kèm âm lịch, nối được Google Calendar.</td>
+</tr>
+<tr>
+<td><img src="docs/hinh/hen-gio.png" alt="Tab Hẹn giờ"><br><b>Hẹn giờ</b><br>Phiên tập trung, giờ nghỉ, đếm ngược, bấm giờ.</td>
+<td><img src="docs/hinh/ke-file.png" alt="Tab Kệ file"><br><b>Kệ file</b><br>Kéo file vào notch để cất tạm, lúc cần thì kéo ra.</td>
+</tr>
+</table>
 
-## Cập nhật
+Lúc không mở, notch chỉ là một vệt mỏng và tự hiện ra khi có chuyện:
 
-Vài tiếng một lần Vòm hỏi GitHub xem có bản mới không. Có thì tải về, đối chiếu mã SHA-256 mà GitHub công bố, thay file, và mở lại lúc rảnh: không khi đang chơi game toàn màn hình, nghe nhạc, hẹn giờ hay mở notch. Tắt được trong Cài đặt; ở đó cũng có nút "Tìm bản mới". Mở tay một bản khác thì bản đang chạy tự lưu và nhường chỗ.
+| | |
+|---|---|
+| <img src="docs/hinh/notch-loi.png" width="320" alt="Notch thu nhỏ hiện một câu hát"> | Câu đang hát |
+| <img src="docs/hinh/notch-tai.png" width="320" alt="Notch báo đã tải xong file"> | Trình duyệt tải xong file, bấm vào để mở |
+| <img src="docs/hinh/notch-viec.png" width="320" alt="Notch nhắc một việc đã trễ"> | Việc đã đến giờ mà chưa làm |
+| <img src="docs/hinh/notch-am.png" width="320" alt="Notch hiện thanh âm lượng"> | Âm lượng, độ sáng, sạc pin, tai nghe Bluetooth |
 
-Trong Cài đặt: bấm một tab để ẩn hoặc hiện, kéo để đổi thứ tự.
-
-Đây là bản viết mới từ đầu, lấy cảm hứng từ thể loại app notch như Nusa. Không dùng code, hình hay chữ của Nusa.
-
-## Lịch Google
-
-Trong Cài đặt bấm "Kết nối Google Calendar". Trang cài đặt lịch của Google mở ra:
-
-1. Cột bên trái: bấm vào tên lịch muốn nối.
-2. Kéo gần cuối trang, tìm "Địa chỉ bí mật ở định dạng iCal".
-3. Bấm nút sao chép. Vòm thấy link và tự nối.
-
-Vòm chỉ xem bộ nhớ tạm trong lúc chờ (tối đa 5 phút, bấm Hủy là dừng) và chỉ giữ lại link lịch Google. Lịch cập nhật mỗi phút và mỗi khi mở notch (lịch quá lớn hoặc đang lỗi mạng thì 5 phút), nhắc trước 10 phút. Ai có link này đều đọc được lịch, nên đừng gửi cho người khác; lỡ lộ thì bấm Đặt lại ngay trong trang đó của Google.
-
-Nâng cao, để thêm sự kiện bằng cách gõ ở tab Hôm nay và cập nhật 5 giây một lần: bấm dòng "Nâng cao", rồi "Tạo" (trang Google Cloud: tạo dự án, chọn Desktop app), kéo file JSON tải về vào Cài đặt, bấm "Đăng nhập Google". Client secret và mã đăng nhập được Windows mã hóa; "Đăng xuất" thì Vòm báo Google hủy mã.
-
-## Lời bài hát
-
-Lời lấy từ LRCLIB và chạy theo vị trí mà app nhạc báo cho Windows. App nào không báo vị trí thì Vòm tự đếm từ lúc bài hiện ra. Lệch thì bấm vào câu đang hát (lăn chuột để tìm câu) hoặc đổi sang bản lời khác.
-
-Hình con mắt trong tab Nhạc tắt hẳn phần nhạc trên notch thu nhỏ.
-
-## Tải file và tai nghe
-
-Trình duyệt tải xong một file vào thư mục Downloads thì notch báo; bấm vào để mở thư mục, file đã được chọn sẵn. Vòm nhận ra nhờ trình duyệt đổi tên file tạm (.crdownload, .part) thành tên thật, nên file chép tay vào không bị báo nhầm. Nơi tải khác thư mục Downloads thì không thấy.
-
-Tai nghe Bluetooth có báo pin cho Windows thì phần trăm pin hiện ở góc trên khi mở notch, hiện một lần khi vừa kết nối, và nhắc khi còn 15%. Tai nghe nào mà Settings của Windows không hiện pin thì Vòm cũng không biết.
+Đang chơi game hay xem phim toàn màn hình thì không có gì hiện lên.
 
 ## Đóm
 
-Chiếc đèn lồng nhỏ treo dưới notch, nhân vật vẽ riêng cho Vòm. Bấm để chọc, kéo để đung đưa. Trong Cài đặt chọn: khi mở notch, luôn treo, hoặc ẩn. Mỗi khi Vòm khởi động, hoặc máy vừa ngủ dậy, Đóm thả xuống, thắp sáng, xoay vòng và báo hôm nay có gì. Muốn có màn chào mỗi lần mở máy thì bật "Chạy cùng Windows".
+<img src="docs/hinh/dom.gif" width="300" align="right" alt="Chín cảnh diễn của Đóm">
 
-## Build
+Đóm là chiếc đèn lồng treo dưới notch. Mỗi lần máy khởi động, Đóm thả xuống, thắp sáng và báo hôm nay có gì. Khoảng một tiếng Đóm lại ghé chơi một lần, mỗi lần một trò khác nhau.
 
-Trên Windows: cài Rust từ rustup.rs rồi `cargo build --release`, file ra ở `target\release\vom.exe`.
+Bấm để chọc, kéo để đung đưa. Không thích thì ẩn đi trong Cài đặt.
 
-Từ Linux: `apt install mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, `cargo build --release --target x86_64-pc-windows-gnu`.
+<br clear="right">
 
-Bộ cài: `makensis -DVERSION=… -DEXE=… -DOUT=… installer/vom.nsi` (đường dẫn tính từ thư mục `installer`).
+## Cài đặt
 
-GitHub tự chạy test, dựng app và bộ cài, rồi cài thử trên Windows sau mỗi lần đẩy mã. Để phát hành: sửa phiên bản trong `Cargo.toml`, đẩy lên `main`, vào tab Actions, chọn "Dựng Vòm", bấm "Run workflow".
+1. Vào [trang tải](https://github.com/NhatLinh056/Vom/releases/latest), tải **Vom-Setup.exe**.
+2. Mở file. Windows hiện "Windows protected your PC" thì bấm **More info**, rồi **Run anyway**. Windows cảnh báo vì Vòm chưa mua chữ ký số.
+3. Bấm Next tới hết. Không cần quyền quản trị.
 
-`cargo test` chạy test. `vom --shot THƯ_MỤC` chụp mọi màn hình với dữ liệu giả.
+Không muốn cài thì tải **Vom.exe** và chạy thẳng. Từ bản 1.7, Vòm tự lên bản mới.
 
-## Cấu trúc
+## Cách dùng
 
-- `src/core/`: logic thuần, có test (âm lịch, lịch iCal, lời nhạc, hẹn giờ, đọc giờ trong việc cần làm)
-- `src/platform/windows.rs`: mọi thứ gọi vào Windows
-- `src/net.rs`: mọi kết nối ra ngoài
-- `src/update.rs`: tìm, kiểm tra và thay bản mới
-- `installer/`: bộ cài và kịch bản thử trên Windows
-- `src/live.rs`: trạng thái chung và các luồng nền
-- `src/ui/`: giao diện
+| Muốn | Làm |
+|---|---|
+| Mở, đóng notch | Rê chuột lên mép trên màn hình, rời chuột ra |
+| Mở và giữ | <kbd>Alt</kbd> + <kbd>`</kbd>, bấm lần nữa để đóng |
+| Ẩn, hiện, đổi chỗ các tab | Cài đặt (hình bánh răng): bấm vào tab, hoặc kéo |
+| Lời bài hát bị lệch | Bấm vào câu đang hát, hoặc đổi sang bản lời khác |
+| Nối Google Calendar | Cài đặt, "Kết nối Google Calendar" ([từng bước](docs/lich-google.md)) |
 
-## Dữ liệu và mạng
+## Hỏi đáp
 
-Dữ liệu nằm ở `%APPDATA%\Vom`. Link lịch và đăng nhập Google được Windows mã hóa theo tài khoản.
+**Vòm có gửi dữ liệu của mình đi đâu không?**
+Việc cần làm, cài đặt và kệ file chỉ nằm trên máy, ở `%APPDATA%\Vom`. Vòm chỉ kết nối tới:
 
-App chỉ gọi ra ngoài tới: LRCLIB (tên bài và nghệ sĩ, tắt được), Open-Meteo (thành phố đã nhập), link lịch đã dán, Google (khi đã đăng nhập), và GitHub (hỏi và tải bản mới, tắt được).
+| Nơi | Để làm gì | Gửi gì |
+|---|---|---|
+| LRCLIB | Tìm lời bài hát | Tên bài và nghệ sĩ. Tắt được |
+| Open-Meteo | Thời tiết | Tên thành phố, nếu có điền |
+| Google Calendar | Đọc lịch, thêm sự kiện | Chỉ khi tự nối |
+| GitHub | Tìm và tải bản mới | Không gửi gì về người dùng. Tắt được |
+
+**Có nặng máy không?**
+Khoảng 37 MB RAM, đo lúc vừa mở trên Windows.
+
+**Sao không thấy pin tai nghe?**
+Vòm lấy số pin từ Windows. Tai nghe nào Windows không biết pin thì Vòm cũng không biết.
+
+**Sao tải xong mà notch không báo?**
+Vòm chỉ để ý thư mục Downloads và những app tải bằng file tạm như Chrome, Edge, Firefox.
+
+**Gỡ thế nào?**
+Settings > Apps > Vòm > Uninstall. Bộ gỡ sẽ hỏi có xóa luôn dữ liệu không.
+
+## Dành cho người viết code
+
+Vòm viết bằng Rust. Cách build, cấu trúc mã và cách phát hành nằm ở [docs/ky-thuat.md](docs/ky-thuat.md). Gặp lỗi hay có ý tưởng thì [mở một issue](https://github.com/NhatLinh056/Vom/issues).
+
+Vòm được viết mới từ đầu, lấy cảm hứng từ các app notch như Nusa và không dùng mã, hình hay chữ của app nào khác. Đóm là nhân vật vẽ riêng cho Vòm.
