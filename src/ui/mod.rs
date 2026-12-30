@@ -321,6 +321,7 @@ impl App {
         // One width for all, so the tab strip stays under the cursor from tab to tab.
         const W: f32 = 460.0;
         match self.tab {
+            Tab::Home if self.hub.lock().media.as_ref().is_some_and(|m| m.dur > 0.0) => vec2(W, 156.0),
             Tab::Home => vec2(W, 140.0),
             Tab::Music if self.hub.lock().media.is_none() => vec2(W, 134.0),
             Tab::Music if self.set.show_lyrics && !self.hub.lock().lyrics.is_empty() => vec2(W, 178.0),
@@ -924,25 +925,32 @@ impl App {
         }
     }
 
-    /// The wheel goes from tab to tab, except over a list that needs it.
+    /// The wheel goes from tab to tab, except over a list that needs it. Over the strip of tabs it always does.
     fn wheel_tabs(&mut self, ui: &Ui, now: f64) {
         let lists = std::mem::take(&mut self.scrolls);
-        if !self.open || !self.set.wheel_tabs || self.warm < 10 && self.demo.is_none() {
+        if !self.open || self.warm < 10 && self.demo.is_none() {
             return;
         }
+        let top = ui.max_rect().top();
         let (by, at) = ui.input(|i| {
-            let by: f32 = i.events.iter().map(|e| match e {
-                Event::MouseWheel { unit, delta, modifiers } if !modifiers.any() => match unit {
-                    egui::MouseWheelUnit::Point => delta.y / 40.0,
-                    egui::MouseWheelUnit::Line => delta.y,
-                    egui::MouseWheelUnit::Page => delta.y.signum(),
+            // Held keys are left alone on purpose: while another window has the keyboard Windows can go on
+            // saying that Alt is down long after it was let go.
+            let by: Vec2 = i.events.iter().map(|e| match e {
+                Event::MouseWheel { unit, delta, .. } => match unit {
+                    egui::MouseWheelUnit::Point => *delta / 40.0,
+                    egui::MouseWheelUnit::Line => *delta,
+                    egui::MouseWheelUnit::Page => vec2(delta.x.signum(), delta.y.signum()),
                 },
-                _ => 0.0,
-            }).sum();
+                _ => Vec2::ZERO,
+            }).fold(Vec2::ZERO, |a, b| a + b);
             (by, i.pointer.hover_pos())
         });
-        let own = at.is_some_and(|p| lists.iter().any(|r| r.contains(p)));
-        let step = self.wheel.turn(by, own, now);
+        let strip = at.is_some_and(|p| p.y < top + 26.0);
+        if !strip && !self.set.wheel_tabs {
+            return;
+        }
+        let own = !strip && at.is_some_and(|p| lists.iter().any(|r| r.contains(p)));
+        let step = self.wheel.turn(if strip { by.x + by.y } else { by.y }, own, now);
         if self.wheel.busy(now) {
             // Otherwise the tab just reached would start scrolling under the cursor.
             ui.ctx().input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
@@ -950,7 +958,7 @@ impl App {
         let tabs: Vec<Tab> = self.set.shown().collect();
         // Settings stand after the last tab.
         let from = tabs.iter().position(|t| *t == self.tab).unwrap_or(tabs.len()) as i32;
-        if let Some(t) = tabs.get((from + step).max(0) as usize).filter(|_| step != 0) {
+        if let Some(t) = tabs.get((from + step).max(0) as usize).filter(|t| step != 0 && **t != self.tab) {
             self.go(*t, now);
         }
     }
@@ -1006,15 +1014,6 @@ impl App {
                 }
             });
         });
-        // Rolling the wheel over the strip walks through the tabs.
-        let strip = Rect::from_x_y_ranges(ui.max_rect().x_range(), ui.max_rect().top()..=ui.cursor().top());
-        let roll = ui.input(|i| if i.pointer.hover_pos().is_some_and(|p| strip.contains(p)) { i.events.iter().map(|e| if let Event::MouseWheel { delta, .. } = e { delta.y + delta.x } else { 0.0 }).sum() } else { 0.0f32 });
-        if roll != 0.0 && now - self.turn.0 > 0.12 {
-            let all: Vec<Tab> = self.set.shown().collect();
-            let at = all.iter().position(|t| *t == self.tab).unwrap_or(0);
-            let to = if roll < 0.0 { (at + 1).min(all.len() - 1) } else { at.saturating_sub(1) };
-            self.go(all[to], now);
-        }
         ui.add_space(4.0);
         if let Some((tab, turn)) = self.leaving.take() {
             let entries = |ui: &Ui| ui.ctx().graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.all_entries().len()));
@@ -1059,6 +1058,8 @@ struct Wheel {
     turned: f64,
     stepped: f64,
     ours: bool,
+    /// This turn has already moved a tab.
+    moved: bool,
 }
 
 impl Wheel {
@@ -1069,7 +1070,7 @@ impl Wheel {
         }
         // Whoever has the wheel keeps it until it rests, whatever comes under the cursor meanwhile.
         if now - self.turned > 0.4 {
-            (self.sum, self.ours) = (0.0, !list);
+            (self.sum, self.ours, self.moved) = (0.0, !list, false);
         }
         self.turned = now;
         if !self.ours {
@@ -1079,13 +1080,13 @@ impl Wheel {
             self.sum = 0.0;
         }
         self.sum += by;
-        // A touchpad sends a flood of small turns; one tab at a time is all anyone can follow.
-        if self.sum.abs() < 0.99 || now - self.stepped < 0.12 {
+        // A touchpad sends a flood of small turns: the first tab comes at a light stroke, the rest one at a time.
+        if self.sum.abs() < if self.moved { 0.99 } else { 0.25 } || now - self.stepped < 0.12 {
             self.sum = self.sum.clamp(-1.0, 1.0);
             return 0;
         }
         let step = if self.sum > 0.0 { -1 } else { 1 };
-        (self.sum, self.stepped) = (0.0, now);
+        (self.sum, self.stepped, self.moved) = (0.0, now, true);
         step
     }
     fn busy(&self, now: f64) -> bool {
@@ -1107,6 +1108,11 @@ mod wheel_tests {
         // A touchpad's small turns add up, but never race through the tabs.
         let steps: i32 = (0..60).map(|i| w.turn(-0.2, false, 5.0 + i as f64 * 0.01)).sum();
         assert!((3..=5).contains(&steps), "{steps}");
+        // A light stroke on a touchpad is a third of a notch, and still moves one tab, once.
+        let light: i32 = (0..7).map(|i| w.turn(-0.05, false, 9.0 + i as f64 * 0.01)).sum();
+        assert_eq!(light, 1);
+        // Turning over a list and then moving off it while still turning leaves the tabs alone.
+        assert_eq!([w.turn(-1.0, true, 12.0), w.turn(-1.0, false, 12.2)], [0, 0]);
     }
 }
 
@@ -1640,11 +1646,11 @@ struct Demo {
     asked: bool,
 }
 
-const SHOTS: [(&str, Option<Tab>); 28] = [
+const SHOTS: [(&str, Option<Tab>); 30] = [
     ("01-ranh", None), ("02-loi-nhac", None), ("03-am-luong", None), ("04-hen-gio", None),
     ("05-nha", Some(Tab::Home)), ("06-nhac", Some(Tab::Music)), ("07-hom-nay", Some(Tab::Today)), ("08-hen-gio", Some(Tab::Timer)),
     ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)), ("13-them-lich", Some(Tab::Today)), ("14-an-loi", Some(Tab::Music)), ("15-viec-tre", None), ("16-viec-tre-khi-nghe-nhac", None), ("17-viec-tre-hom-nay", Some(Tab::Today)), ("18-noi-lich", Some(Tab::Settings)), ("19-da-noi", Some(Tab::Settings)), ("20-an-nhac", None), ("21-tai-xong", None),
-    ("22-cai-tab", Some(Tab::Settings)), ("23-cai-bao", Some(Tab::Settings)), ("24-cai-nhac", Some(Tab::Settings)), ("25-cai-lich", Some(Tab::Settings)), ("26-cai-nhac-nho", Some(Tab::Settings)), ("27-cai-vom", Some(Tab::Settings)), ("28-nha-khong-nuoc", Some(Tab::Home)),
+    ("22-cai-tab", Some(Tab::Settings)), ("23-cai-dom", Some(Tab::Settings)), ("24-cai-nhac", Some(Tab::Settings)), ("25-cai-lich", Some(Tab::Settings)), ("26-cai-viec", Some(Tab::Settings)), ("27-cai-bao", Some(Tab::Settings)), ("28-nha-khong-nuoc", Some(Tab::Home)), ("29-cai-vom", Some(Tab::Settings)), ("30-cai-tab-khong-nuoc", Some(Tab::Settings)),
 ];
 
 impl Demo {
@@ -1745,13 +1751,15 @@ impl App {
         self.section.0 = match d.step {
             17 | 18 => Section::Calendar,
             21..=26 => Section::ALL[d.step - 20],
+            28 => Section::About,
+            29 => Section::Tabs,
             _ => Section::General,
         };
         if d.step == 24 {
             self.set.calendars.clear();
             self.more_google = true;
         }
-        (self.set.water, self.set.water_every_min) = (d.step != 27, if d.step == 25 { 60 } else { 0 });
+        (self.set.water, self.set.water_every_min) = (d.step != 27 && d.step != 29, if d.step == 21 { 60 } else { 0 });
         self.hub.lock().link_wait = d.step == 17;
         self.set.music_in_notch = d.step != 19;
         if d.step == 19 {

@@ -1,5 +1,12 @@
 # Có gì mới
 
+## 1.9.0
+
+- Tua nhạc ngay ở tab Nhà, bằng thanh giống tab Nhạc.
+- Cuộn chuột chuyển tab nhạy hơn: vuốt nhẹ trên touchpad cũng nhận, và không còn bị kẹt khi Windows tưởng phím Alt đang giữ.
+- Trang Cài đặt có biểu tượng cho từng nhóm, các mục liên quan nằm chung một khung có tên.
+- Uống nước rời khỏi phần nhắc nhở, về mục Các tab. Tắt là hết cả ô đếm lẫn lời nhắc.
+
 ## 1.8.0
 
 - Cuộn chuột trên notch để chuyển tab. Trên danh sách dài hoặc lời bài hát thì vẫn là cuộn nội dung.

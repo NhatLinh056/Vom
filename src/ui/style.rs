@@ -329,6 +329,9 @@ pub enum Icon {
     Eye,
     EyeOff,
     Ears,
+    Bell,
+    Info,
+    Lantern,
 }
 
 pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
@@ -408,6 +411,20 @@ pub fn icon(p: &egui::Painter, c: Pos2, s: f32, i: Icon, col: Color32) {
             for x in [-0.68, 0.68] {
                 p.rect_filled(Rect::from_center_size(c + vec2(x, 0.42) * s, vec2(0.42, 0.7) * s), CornerRadius::same(1), col);
             }
+        }
+        Icon::Bell => {
+            path(&[(-0.75, 0.45), (-0.5, 0.15), (-0.5, -0.25), (-0.3, -0.65), (0.0, -0.78), (0.3, -0.65), (0.5, -0.25), (0.5, 0.15), (0.75, 0.45)], true);
+            p.circle_filled(c + vec2(0.0, 0.75) * s, 0.2 * s, col);
+        }
+        Icon::Info => {
+            p.circle_stroke(c, 0.8 * s, st);
+            p.circle_filled(c - vec2(0.0, 0.38 * s), 0.13 * s, col);
+            path(&[(0.0, -0.05), (0.0, 0.42)], false);
+        }
+        Icon::Lantern => {
+            path(&[(0.0, -0.95), (0.0, -0.6)], false);
+            path(&[(-0.35, -0.6), (0.35, -0.6), (0.7, -0.2), (0.7, 0.15), (0.35, 0.5), (-0.35, 0.5), (-0.7, 0.15), (-0.7, -0.2)], true);
+            path(&[(0.0, 0.5), (0.0, 0.95)], false);
         }
         Icon::Speaker | Icon::Mute => {
             p.rect_filled(Rect::from_center_size(c - vec2(0.5 * s, 0.0), vec2(0.35, 0.5) * s), CornerRadius::ZERO, col);

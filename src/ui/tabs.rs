@@ -57,21 +57,39 @@ fn mmss(s: f64) -> String {
 
 /// The groups of the settings page.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Section { General, Tabs, Notices, Music, Calendar, Habits, About }
+pub enum Section { General, Tabs, Pet, Music, Calendar, Tasks, Notices, About }
 
 impl Section {
-    pub const ALL: [Section; 7] = [Self::General, Self::Tabs, Self::Notices, Self::Music, Self::Calendar, Self::Habits, Self::About];
-    fn name(self) -> &'static str {
+    pub const ALL: [Section; 8] = [Self::General, Self::Tabs, Self::Pet, Self::Music, Self::Calendar, Self::Tasks, Self::Notices, Self::About];
+    fn face(self) -> (Icon, &'static str) {
         match self {
-            Self::General => "Chung",
-            Self::Tabs => "Tab và Đóm",
-            Self::Notices => "Thông báo",
-            Self::Music => "Nhạc",
-            Self::Calendar => "Lịch Google",
-            Self::Habits => "Nhắc nhở",
-            Self::About => "Về Vòm",
+            Self::General => (Icon::Gear, "Chung"),
+            Self::Tabs => (Icon::Home, "Các tab"),
+            Self::Pet => (Icon::Lantern, "Đóm"),
+            Self::Music => (Icon::Note, "Nhạc"),
+            Self::Calendar => (Icon::Calendar, "Lịch Google"),
+            Self::Tasks => (Icon::Clock, "Việc, hẹn giờ"),
+            Self::Notices => (Icon::Bell, "Thông báo"),
+            Self::About => (Icon::Info, "Về Vòm"),
         }
     }
+}
+
+/// Settings that belong together: what they are about, then a card holding them.
+fn group<T>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> T) -> T {
+    if !title.is_empty() {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 15.0), Sense::hover());
+        line(ui, r.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, title, strong(11.5), GOLD, r.width());
+    }
+    let out = egui::Frame::new().fill(PANEL).corner_radius(10).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        // Boxes to type in would not show on the card's own colour.
+        ui.visuals_mut().extreme_bg_color = BLACK;
+        ui.spacing_mut().item_spacing.y = 3.0;
+        add(ui)
+    }).inner;
+    ui.add_space(4.0);
+    out
 }
 
 /// One row of the settings: what it is on the left, its control on the right.
@@ -121,15 +139,29 @@ fn timed(ui: &mut Ui, label: &str, v: &mut u32, range: std::ops::RangeInclusive<
     change
 }
 
+/// One of several to choose from, marked with a dot. True when newly chosen.
+fn pick(ui: &mut Ui, on: bool, text: &str) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click());
+    let c = r.right_center() - vec2(13.5, 0.0);
+    let k = ui.ctx().animate_bool_with_time(resp.id, on, 0.15);
+    ui.painter().circle_stroke(c, 6.5, Stroke::new(1.5_f32, if on { GOLD } else { DIM }));
+    ui.painter().circle_filled(c, 3.6 * k, GOLD);
+    line(ui, r.left_center(), Align2::LEFT_CENTER, text, plain(12.5), if on || resp.hovered() { SHELL } else { DIM }, r.width() - 36.0);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, text));
+    resp.clicked() && !on
+}
+
 /// A heading that folds what follows away, and back. True while it is unfolded.
 fn fold(ui: &mut Ui, open: &mut bool, text: &str) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     *open ^= resp.clicked();
     let k = ui.ctx().animate_bool_with_time_and_easing(resp.id, *open, 0.15, ease);
-    ui.painter().rect_filled(r, 8, if resp.hovered() { RAISED } else { PANEL });
+    if resp.hovered() {
+        ui.painter().rect_filled(r.expand2(vec2(6.0, 0.0)), 8, RAISED);
+    }
     let c = if resp.hovered() || *open { SHELL } else { DIM };
-    line(ui, r.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, text, plain(12.0), c, r.width() - 90.0);
-    let x = r.right() - 14.0;
+    line(ui, r.left_center(), Align2::LEFT_CENTER, text, plain(12.5), c, r.width() - 76.0);
+    let x = r.right() - 5.0;
     line(ui, pos2(x - 10.0, r.center().y), Align2::RIGHT_CENTER, if *open { "Thu gọn" } else { "Mở" }, plain(11.0), DIM, 60.0);
     // The arrow turns over as it opens.
     let tip = 2.5 * (1.0 - 2.0 * k);
@@ -140,7 +172,7 @@ fn fold(ui: &mut Ui, open: &mut bool, text: &str) -> bool {
 
 fn chip(ui: &Ui, r: Rect, t: Tab, on: bool, hot: bool) {
     let k = ui.ctx().animate_bool_with_time(ui.id().with(("chip", t)), on, 0.15);
-    ui.painter().rect_filled(r, 8, if hot { RAISED } else { PANEL.gamma_multiply(0.4 + 0.6 * k) });
+    ui.painter().rect_filled(r, 8, if hot { Color32::from_rgb(62, 54, 47) } else { RAISED.gamma_multiply(k) });
     let c = egui::lerp(egui::Rgba::from(DIM.gamma_multiply(0.45))..=egui::Rgba::from(GOLD), k).into();
     icon(ui.painter(), r.center() - vec2(0.0, 7.0), 6.5, icon_of(t), c);
     line(ui, r.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, name_of(t), plain(9.0), if on { SHELL } else { DIM.gamma_multiply(0.6) }, r.width() + 2.0);
@@ -211,7 +243,7 @@ impl App {
                 } else if self.set.city.is_empty() {
                     drop(l);
                     if ui.button("Chọn thành phố").clicked() {
-                        self.section.0 = Section::General;
+                        self.section.0 = Section::Tabs;
                         self.go(Tab::Settings, now);
                     }
                 }
@@ -226,8 +258,12 @@ impl App {
                         song_name(ui, t, a, 12.5, 50.0);
                     });
                 });
-                if m.is_some() {
-                    ui.add_space(2.0);
+                if let Some(m) = m {
+                    if m.dur > 0.0 {
+                        self.seek_row(ui, m.dur);
+                    } else {
+                        ui.add_space(2.0);
+                    }
                     self.controls(ui, playing);
                 }
             }
@@ -253,6 +289,29 @@ impl App {
                     self.water(ui, now);
                 }
             }
+        });
+    }
+
+    /// How far the song is, on a bar to drag, with the time gone and the whole length at its ends.
+    fn seek_row(&mut self, ui: &mut Ui, dur: f64) {
+        let v = self.seek.unwrap_or((self.hub.lock().position() / dur) as f32);
+        let accent = self.accent();
+        let end = mmss(dur);
+        // Both ends as wide as the longer time, so the bar stays put while the seconds change.
+        let w = ui.fonts(|f| f.layout_no_wrap(end.clone(), plain(11.0), DIM)).size().x + 1.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+            line(ui, r.left_center(), Align2::LEFT_CENTER, &mmss(v as f64 * dur), plain(11.0), DIM, 60.0);
+            let (at, done) = drag_bar(ui, "seek", ui.available_width() - w - 6.0, v, accent);
+            self.seek = at.filter(|_| !done);
+            if done {
+                let t = at.unwrap_or(v) as f64 * dur;
+                let _ = self.hub.media_tx.send(MediaCmd::Seek(t));
+                self.hub.lock().seek_to(t);
+            }
+            let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+            line(ui, r.right_center(), Align2::RIGHT_CENTER, &end, plain(11.0), DIM, 60.0);
         });
     }
 
@@ -287,9 +346,9 @@ impl App {
     }
 
     fn music(&mut self, ui: &mut Ui) {
-        let (m, pos, vol, muted, out) = {
+        let (m, vol, muted, out) = {
             let l = self.hub.lock();
-            (l.media.clone(), l.position(), l.volume, l.muted, l.output.clone())
+            (l.media.clone(), l.volume, l.muted, l.output.clone())
         };
         let accent = self.accent();
         let line = { let l = self.hub.lock(); self.line_now(&l) };
@@ -316,19 +375,7 @@ impl App {
                 }
             });
             if let Some(m) = m.as_ref().filter(|m| m.dur > 0.0) {
-                let v = self.seek.unwrap_or((pos / m.dur) as f32);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    note(ui, &mmss(v as f64 * m.dur));
-                    let (at, done) = drag_bar(ui, "seek", 134.0, v, accent);
-                    self.seek = at.filter(|_| !done);
-                    if done {
-                        let t = at.unwrap_or(v) as f64 * m.dur;
-                        let _ = self.hub.media_tx.send(MediaCmd::Seek(t));
-                        self.hub.lock().seek_to(t);
-                    }
-                    note(ui, &mmss(m.dur));
-                });
+                self.seek_row(ui, m.dur);
             } else if m.is_some() && self.set.show_lyrics {
                 self.lyric_tools(ui);
             }
@@ -853,13 +900,23 @@ impl App {
         let n = self.set.calendars.len();
         let (waiting, signed) = { let l = self.hub.lock(); (l.link_wait, l.google.is_some() || !self.set.google_token_sealed.is_empty()) };
         if signed && n == 0 {
-            head(ui, "Google Calendar");
-            return self.google_setting(ui);
+            return group(ui, "Google Calendar", |ui| self.google_setting(ui));
         }
+        dirty |= group(ui, "Google Calendar", |ui| self.link_setting(ui, waiting, now));
+        // Adding events from Vòm needs a code of one's own from Google: worth it to few, so folded away.
+        if !waiting {
+            dirty |= group(ui, "", |ui| fold(ui, &mut self.more_google, "Nâng cao: thêm sự kiện từ Vòm") && self.google_setting(ui));
+        }
+        dirty
+    }
+
+    fn link_setting(&mut self, ui: &mut Ui, waiting: bool, now: f64) -> bool {
+        let mut dirty = false;
+        let n = self.set.calendars.len();
         let mut connect = false;
         if waiting {
             ui.horizontal(|ui| {
-                head(ui, "Nối Google Calendar");
+                note(ui, "Đang chờ link…");
                 ui.spinner();
                 if ui.button("Mở lại trang").clicked() {
                     connect = true;
@@ -869,7 +926,7 @@ impl App {
                     self.cal_note.clear();
                 }
             });
-            for (i, t) in ["Trang vừa mở: bấm tên lịch ở cột trái.", "Kéo xuống \"Địa chỉ bí mật ở định dạng iCal\".", "Bấm sao chép ở đó. Vòm tự nối."].iter().enumerate() {
+            for (i, t) in ["Trang vừa mở: bấm tên lịch ở cột trái.", "Tìm \"Địa chỉ bí mật ở định dạng iCal\".", "Bấm sao chép ở đó. Vòm tự nối."].iter().enumerate() {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 19.0), Sense::hover());
                 let c = pos2(r.left() + 8.0, r.center().y);
                 ui.painter().circle_filled(c, 7.5, RAISED);
@@ -890,10 +947,8 @@ impl App {
                 }
             });
         } else if n == 0 {
-            ui.horizontal(|ui| {
-                connect = ui.add(egui::Button::new(RichText::new("Kết nối Google Calendar").color(BLACK)).fill(GOLD)).clicked();
-                note(ui, "Chỉ cần sao chép một link.");
-            });
+            connect = ui.add(egui::Button::new(RichText::new("Kết nối Google Calendar").color(BLACK)).fill(GOLD)).clicked();
+            note(ui, "Chỉ cần sao chép một link, không phải đăng nhập.");
         } else {
             let (text, c) = {
                 let l = self.hub.lock();
@@ -907,7 +962,6 @@ impl App {
                 }
             };
             ui.horizontal(|ui| {
-                head(ui, "Google Calendar");
                 let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 3.5, c);
                 ui.label(RichText::new(text).font(plain(12.0)).color(c));
@@ -930,22 +984,11 @@ impl App {
         if !self.cal_note.is_empty() {
             ui.label(RichText::new(&self.cal_note).font(plain(11.0)).color(RED));
         }
-        // Adding events from Vòm needs a code of one's own from Google: worth it to few, so folded away.
-        if !waiting {
-            ui.add_space(4.0);
-            if fold(ui, &mut self.more_google, "Nâng cao: thêm sự kiện từ Vòm") {
-                dirty |= self.google_setting(ui);
-            }
-        }
         dirty
     }
 
     /// Press a tab to show or hide it, drag it sideways to move it.
     fn tab_picker(&mut self, ui: &mut Ui) -> bool {
-        ui.horizontal(|ui| {
-            head(ui, "Các tab");
-            note(ui, "bấm để ẩn hiện, kéo để đổi chỗ");
-        });
         let n = self.set.tabs.len();
         let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
         let w = area.width() / n as f32;
@@ -978,7 +1021,7 @@ impl App {
     fn settings(&mut self, ui: &mut Ui, now: f64) {
         let area = ui.available_rect_before_wrap();
         // Groups on the left, the chosen one on the right.
-        const SIDE: f32 = 96.0;
+        const SIDE: f32 = 116.0;
         let h = (area.height() / Section::ALL.len() as f32).min(28.0);
         for (i, s) in Section::ALL.into_iter().enumerate() {
             let r = Rect::from_min_size(area.min + vec2(0.0, i as f32 * h), vec2(SIDE, h - 2.0));
@@ -987,14 +1030,17 @@ impl App {
             let on = self.section.0 == s;
             let k = ui.ctx().animate_bool_with_time(id, on, 0.15);
             ui.painter().rect_filled(r, 8, RAISED.gamma_multiply(k.max(if resp.hovered() { 0.5 } else { 0.0 })));
-            line(ui, r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, s.name(), if on { strong(12.0) } else { plain(12.0) }, if on { GOLD } else if resp.hovered() { SHELL } else { DIM }, SIDE - 14.0);
+            let (sign, name) = s.face();
+            let c = if on { GOLD } else if resp.hovered() { SHELL } else { DIM };
+            icon(ui.painter(), r.left_center() + vec2(14.0, 0.0), 5.8, sign, c);
+            line(ui, r.left_center() + vec2(27.0, 0.0), Align2::LEFT_CENTER, name, if on { strong(12.0) } else { plain(12.0) }, c, SIDE - 29.0);
             if resp.clicked() && !on {
                 self.section = (s, now);
             }
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, s.name()));
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, name));
         }
         let k = ease(((now - self.section.1) / 0.18) as f32);
-        let r = Rect::from_min_max(area.min + vec2(SIDE + 14.0, 0.0), area.max).translate(vec2(0.0, 7.0 * (1.0 - k)));
+        let r = Rect::from_min_max(area.min + vec2(SIDE + 12.0, 0.0), area.max).translate(vec2(0.0, 7.0 * (1.0 - k)));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("settings", self.section.0 as usize)));
         c.multiply_opacity(k);
         let out = ScrollArea::vertical().auto_shrink(false).show(&mut c, |ui| {
@@ -1002,12 +1048,13 @@ impl App {
             ui.set_max_width(ui.available_width() - 8.0);
             ui.spacing_mut().item_spacing.y = 4.0;
             match self.section.0 {
-                Section::General => self.set_general(ui, now),
-                Section::Tabs => self.set_tabs(ui),
-                Section::Notices => self.set_notices(ui),
+                Section::General => self.set_general(ui),
+                Section::Tabs => self.set_tabs(ui, now),
+                Section::Pet => self.set_pet(ui),
                 Section::Music => self.set_music(ui),
                 Section::Calendar => self.calendar_setting(ui, now),
-                Section::Habits => self.set_habits(ui),
+                Section::Tasks => self.set_tasks(ui),
+                Section::Notices => self.set_notices(ui),
                 Section::About => self.set_about(ui, now),
             }
         });
@@ -1018,90 +1065,125 @@ impl App {
         }
     }
 
-    fn set_general(&mut self, ui: &mut Ui, now: f64) -> bool {
+    fn set_general(&mut self, ui: &mut Ui) -> bool {
         let mut dirty = false;
         let s = &mut self.set;
-        dirty |= switch(ui, &mut s.open_on_hover, "Rê chuột vào là mở");
-        dirty |= switch(ui, &mut s.wheel_tabs, "Cuộn chuột để chuyển tab");
-        dirty |= switch(ui, &mut s.hide_on_fullscreen, "Ẩn khi chơi game, xem phim toàn màn hình");
-        if switch(ui, &mut s.autostart, "Chạy cùng Windows") {
-            dirty = true;
-            if !platform::set_autostart(s.autostart) {
-                s.autostart ^= true;
-                self.hub.lock().toast(Toast::Alarm { title: "Windows không cho đổi mục này".into(), detail: String::new() });
-            }
-        }
-        let screens = platform::monitors() as u32;
-        if screens > 1 {
-            let mut m = s.monitor as u32 + 1;
-            dirty |= number(ui, "Hiện ở màn hình số", &mut m, 1..=screens, 1, "");
-            s.monitor = m as usize - 1;
-        }
-        setting(ui, "Thành phố để xem thời tiết", |ui| {
-            let r = input(ui, &mut s.city, "Đà Nẵng", 96.0);
-            if r.lost_focus() && r.ctx.input(|i| i.key_pressed(Key::Enter) || i.pointer.any_pressed()) {
+        group(ui, "Mở và chuyển tab", |ui| {
+            dirty |= switch(ui, &mut s.open_on_hover, "Rê chuột vào là mở");
+            dirty |= switch(ui, &mut s.wheel_tabs, "Cuộn chuột để chuyển tab");
+            note(ui, "Phím Alt+` cũng mở và giữ notch.");
+        });
+        group(ui, "Trên máy này", |ui| {
+            if switch(ui, &mut s.autostart, "Chạy cùng Windows") {
                 dirty = true;
-                self.weather_at = Some(now);
-                self.hub.fetch_weather(s.city.clone());
+                if !platform::set_autostart(s.autostart) {
+                    s.autostart ^= true;
+                    self.hub.lock().toast(Toast::Alarm { title: "Windows không cho đổi mục này".into(), detail: String::new() });
+                }
+            }
+            dirty |= switch(ui, &mut s.hide_on_fullscreen, "Ẩn khi game, phim toàn màn hình");
+            let screens = platform::monitors() as u32;
+            if screens > 1 {
+                let mut m = s.monitor as u32 + 1;
+                dirty |= number(ui, "Hiện ở màn hình số", &mut m, 1..=screens, 1, "");
+                s.monitor = m as usize - 1;
             }
         });
-        ui.add_space(2.0);
-        note(ui, "Alt+` để mở và giữ notch, bấm lần nữa để đóng.");
         dirty
     }
 
-    fn set_tabs(&mut self, ui: &mut Ui) -> bool {
-        let mut dirty = self.tab_picker(ui);
-        ui.add_space(6.0);
-        head(ui, "Đóm, chiếc đèn lồng");
-        ui.horizontal(|ui| {
-            for (w, t) in [(PetWhen::Open, "Hiện khi mở notch"), (PetWhen::Always, "Luôn hiện"), (PetWhen::Never, "Ẩn")] {
-                let on = self.set.pet == w;
-                if ui.add(egui::Button::new(RichText::new(t).color(if on { BLACK } else { SHELL })).fill(if on { GOLD } else { RAISED })).clicked() {
+    fn set_tabs(&mut self, ui: &mut Ui, now: f64) -> bool {
+        let mut dirty = group(ui, "Bấm để ẩn hiện, kéo để đổi chỗ", |ui| self.tab_picker(ui));
+        let s = &mut self.set;
+        group(ui, "Trong tab Nhà", |ui| {
+            setting(ui, "Thời tiết ở", |ui| {
+                let r = input(ui, &mut s.city, "Đà Nẵng", 110.0);
+                if r.lost_focus() && r.ctx.input(|i| i.key_pressed(Key::Enter) || i.pointer.any_pressed()) {
+                    dirty = true;
+                    self.weather_at = Some(now);
+                    self.hub.fetch_weather(s.city.clone());
+                }
+            });
+            // Everything about water is here, and gone with its switch.
+            dirty |= switch(ui, &mut s.water, "Uống nước");
+            if s.water {
+                dirty |= number(ui, "Mỗi ngày", &mut s.water_goal, 1..=16, 1, " ly");
+                dirty |= timed(ui, "Nhắc uống", &mut s.water_every_min, 5..=240, 60);
+            }
+        });
+        dirty
+    }
+
+    fn set_pet(&mut self, ui: &mut Ui) -> bool {
+        let mut dirty = false;
+        group(ui, "Đóm hiện lúc nào", |ui| {
+            for (w, t) in [(PetWhen::Open, "Khi mở notch"), (PetWhen::Always, "Luôn luôn"), (PetWhen::Never, "Không hiện")] {
+                if pick(ui, self.set.pet == w, t) {
                     self.set.pet = w;
                     dirty = true;
                 }
             }
         });
         if self.set.pet != PetWhen::Never {
-            dirty |= switch(ui, &mut self.set.pet_visits, "Khoảng một tiếng ghé chơi một lần");
+            dirty |= group(ui, "Ghé chơi", |ui| switch(ui, &mut self.set.pet_visits, "Khoảng một tiếng ghé một lần"));
         }
         dirty
     }
 
     fn set_notices(&mut self, ui: &mut Ui) -> bool {
         let s = &mut self.set;
-        let mut dirty = switch(ui, &mut s.popups, "Âm lượng, độ sáng, sạc, tai nghe");
-        dirty |= switch(ui, &mut s.downloads, "Tải file xong");
-        dirty |= switch(ui, &mut s.privacy_dots, "Chấm báo micro và camera đang bật");
-        dirty
+        group(ui, "Hiện trên notch khi", |ui| {
+            let mut dirty = switch(ui, &mut s.popups, "Đổi âm lượng, độ sáng, sạc, tai nghe");
+            dirty |= switch(ui, &mut s.downloads, "Tải file xong");
+            dirty | switch(ui, &mut s.privacy_dots, "Micro, camera đang bật (chấm nhỏ)")
+        })
     }
 
     fn set_music(&mut self, ui: &mut Ui) -> bool {
         let s = &mut self.set;
-        let mut dirty = switch(ui, &mut s.music_in_notch, "Hiện nhạc khi notch thu nhỏ");
-        dirty |= switch(ui, &mut s.lyrics, "Tìm lời bài hát trên LRCLIB");
-        if s.lyrics && s.music_in_notch {
-            dirty |= switch(ui, &mut s.lyrics_in_notch, "Hiện câu đang hát trên notch");
-        }
+        let mut dirty = group(ui, "Khi notch thu nhỏ", |ui| {
+            let mut dirty = switch(ui, &mut s.music_in_notch, "Hiện nhạc đang phát");
+            if s.lyrics && s.music_in_notch {
+                dirty |= switch(ui, &mut s.lyrics_in_notch, "Hiện câu đang hát");
+            }
+            dirty
+        });
+        dirty |= group(ui, "Lời bài hát", |ui| switch(ui, &mut s.lyrics, "Tìm lời trên LRCLIB"));
         dirty
     }
 
-    fn set_habits(&mut self, ui: &mut Ui) -> bool {
+    fn set_tasks(&mut self, ui: &mut Ui) -> bool {
         let s = &mut self.set;
-        let mut dirty = switch(ui, &mut s.water, "Đếm nước uống ở tab Nhà");
-        if s.water {
-            dirty |= number(ui, "Mục tiêu mỗi ngày", &mut s.water_goal, 1..=16, 1, " ly");
-            dirty |= timed(ui, "Nhắc uống nước", &mut s.water_every_min, 5..=240, 60);
-        }
-        dirty |= timed(ui, "Nhắc lại việc đã trễ", &mut s.nag_every_min, 5..=120, 15);
-        dirty |= number(ui, "Một phiên tập trung", &mut s.focus_min, 1..=180, 5, " phút");
-        dirty |= number(ui, "Nghỉ giữa hai phiên", &mut s.break_min, 1..=60, 1, " phút");
+        let mut dirty = group(ui, "Việc cần làm", |ui| timed(ui, "Nhắc lại việc trễ", &mut s.nag_every_min, 5..=120, 15));
+        dirty |= group(ui, "Hẹn giờ tập trung", |ui| {
+            let a = number(ui, "Mỗi phiên", &mut s.focus_min, 1..=180, 5, " phút");
+            a | number(ui, "Nghỉ giữa hai phiên", &mut s.break_min, 1..=60, 1, " phút")
+        });
         dirty
     }
 
     fn set_about(&mut self, ui: &mut Ui, now: f64) -> bool {
-        let dirty = switch(ui, &mut self.set.auto_update, "Tự cập nhật bản mới");
+        let dirty = group(ui, "Cập nhật", |ui| self.set_update(ui));
+        if now - self.ram.1 > 2.0 {
+            self.ram = (crate::platform::memory().0, now);
+        }
+        group(ui, "Vòm trên máy này", |ui| {
+            note(ui, &format!("Vẽ bằng {}, đang dùng {:.0} MB RAM. Dữ liệu chỉ nằm trên máy này.", self.card, self.ram.0));
+            ui.horizontal(|ui| {
+                if ui.button("Mở thư mục dữ liệu").clicked() {
+                    let _ = std::fs::create_dir_all(store::dir());
+                    let _ = open::that_detached(store::dir());
+                }
+                if ui.button("Thoát Vòm").clicked() {
+                    self.hub.set(|l| l.quit = true);
+                }
+            });
+        });
+        dirty
+    }
+
+    fn set_update(&mut self, ui: &mut Ui) -> bool {
+        let dirty = switch(ui, &mut self.set.auto_update, "Tự lên bản mới");
         let state = self.hub.lock().update.clone();
         let say = match &state {
             Update::Unknown => format!("Đang dùng bản {}.", short(update::VERSION)),
@@ -1119,20 +1201,6 @@ impl App {
             }
             if matches!(self.hub.lock().update, Update::Failed(_)) && ui.button("Trang tải").clicked() {
                 let _ = open::that_detached(update::PAGE);
-            }
-        });
-        ui.add_space(6.0);
-        if now - self.ram.1 > 2.0 {
-            self.ram = (crate::platform::memory().0, now);
-        }
-        note(ui, &format!("Vẽ bằng {}, đang dùng {:.0} MB RAM. Dữ liệu chỉ nằm trên máy này.", self.card, self.ram.0));
-        ui.horizontal(|ui| {
-            if ui.button("Mở thư mục dữ liệu").clicked() {
-                let _ = std::fs::create_dir_all(store::dir());
-                let _ = open::that_detached(store::dir());
-            }
-            if ui.button("Thoát Vòm").clicked() {
-                self.hub.set(|l| l.quit = true);
             }
         });
         dirty
