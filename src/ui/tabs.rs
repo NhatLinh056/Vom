@@ -565,7 +565,7 @@ impl App {
         let wall = Local::now().naive_local();
         let r = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let hint = if signed && self.to_google { "Thêm lịch: mai 9h họp" } else { "Thêm việc: mai 9h nộp bài" };
+            let hint = if signed && self.to_google { "Ví dụ: ngày, giờ, nội dung" } else { "Ví dụ: ngày, giờ, việc cần làm" };
             let r = input(ui, &mut self.task_in, hint, if signed { 156.0 } else { 184.0 });
             if signed && icon_button(ui, Icon::Calendar, 24.0, if self.to_google { "Đang gửi lên Google Calendar. Bấm để chỉ lưu thành việc" } else { "Đang lưu thành việc. Bấm để gửi lên Google Calendar" }, self.to_google).clicked() {
                 self.to_google ^= true;
@@ -963,7 +963,7 @@ impl App {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 3.5, GREEN);
-                ui.label(RichText::new("Đã nối. Gõ ở tab Hôm nay: mai 9h họp").font(plain(12.0)).color(GREEN));
+                ui.label(RichText::new("Đã nối. Thêm lịch ở tab Hôm nay").font(plain(12.0)).color(GREEN));
             });
             if ui.button("Ngắt kết nối").on_hover_text("Muốn gỡ hẳn thì xóa cả dự án trên script.google.com").clicked() {
                 self.hub.bridge_stop();

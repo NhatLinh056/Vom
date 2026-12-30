@@ -24,7 +24,7 @@ Cài một lần, khoảng 5 phút, không cần Google Cloud. Vòm đưa cho b�
 4. Mục người có quyền truy cập, chọn **Bất kỳ ai**, rồi bấm **Triển khai** và cho phép. Google cảnh báo ứng dụng chưa được xác minh vì mã này là của riêng bạn: bấm **Nâng cao**, rồi **Đi tới**.
 5. Sao chép link **Ứng dụng web** (kết thúc bằng `/exec`). Vòm thấy link, thử, rồi tự nối.
 
-Xong thì gõ ở tab Hôm nay, ví dụ "mai 9h họp", Enter là sự kiện lên lịch, không mở trình duyệt. Biểu tượng lịch cạnh ô nhập đổi qua lại giữa thêm lịch và lưu thành việc.
+Xong thì gõ ngày, giờ và nội dung ở tab Hôm nay, Enter là sự kiện lên lịch, không mở trình duyệt. Biểu tượng lịch cạnh ô nhập đổi qua lại giữa thêm lịch và lưu thành việc.
 
 "Bất kỳ ai" nghĩa là không phải đăng nhập để gọi tới đoạn mã. Mã chỉ nghe lời ai có khóa ngẫu nhiên do máy bạn tạo, và chỉ biết thêm sự kiện, không đọc hay xóa. Đừng gửi đoạn mã cho người khác. Link và khóa được Windows mã hóa theo tài khoản. Muốn gỡ hẳn thì bấm **Ngắt kết nối** trong Vòm và xóa dự án trên script.google.com.
 

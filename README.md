@@ -17,7 +17,7 @@
 <table>
 <tr>
 <td width="50%"><img src="docs/hinh/nhac.png" alt="Tab Nhạc với lời bài hát"><br><b>Nhạc</b><br>Điều khiển bài đang phát, lời chạy theo nhạc. Bấm vào một câu để tua tới đó, nếu app nhạc cho phép.</td>
-<td width="50%"><img src="docs/hinh/hom-nay.png" alt="Tab Hôm nay với việc cần làm và lịch tháng"><br><b>Hôm nay</b><br>Gõ "mai 9h nộp bài" là có nhắc việc. Lịch tháng kèm âm lịch, nối được Google Calendar.</td>
+<td width="50%"><img src="docs/hinh/hom-nay.png" alt="Tab Hôm nay với việc cần làm và lịch tháng"><br><b>Hôm nay</b><br>Gõ ngày, giờ và việc cần làm là có nhắc. Lịch tháng kèm âm lịch, nối được Google Calendar.</td>
 </tr>
 <tr>
 <td><img src="docs/hinh/hen-gio.png" alt="Tab Hẹn giờ"><br><b>Hẹn giờ</b><br>Phiên tập trung, giờ nghỉ, đếm ngược, bấm giờ.</td>

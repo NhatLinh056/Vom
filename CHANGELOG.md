@@ -1,5 +1,10 @@
 # Có gì mới
 
+## 2.0.1
+
+- Mây nhỏ lại ngang cỡ Đóm, xích đu hẹp gần một nửa nên đỡ chiếm chỗ hơn nhiều.
+- Ô thêm việc và thêm lịch gợi ý chung: ngày, giờ, nội dung.
+
 ## 2.0.0
 
 - Pet thứ hai: Mây, mèo vằn cam mũm mĩm sống trên chiếc xích đu treo dưới notch. Chọn Đóm hoặc Mây ở Cài đặt > Pet, đổi lúc nào cũng được.

@@ -434,7 +434,7 @@ impl App {
             if let Some(url) = l.bridge_new.take() {
                 self.set.script_url_sealed = store::seal_key(&url);
                 self.set_dirty = true;
-                l.toast(Toast::Info { title: "Đã nối, thêm lịch được rồi".into(), detail: "Gõ ở tab Hôm nay, ví dụ: mai 9h họp".into() });
+                l.toast(Toast::Info { title: "Đã nối, thêm lịch được rồi".into(), detail: "Gõ ngày, giờ, nội dung ở tab Hôm nay".into() });
             }
             if std::mem::take(&mut l.google_lost) {
                 self.set.google_token_sealed.clear();

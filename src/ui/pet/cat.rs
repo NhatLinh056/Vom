@@ -1,6 +1,6 @@
 //! Mây: a chubby tabby who lives on a little plank hung from the notch. It walks, sits, lies down,
 //! washes and plays. Every part is a soft blob worked out afresh for each frame, so it moves at the screen's
-//! own pace and stays sharp at any size. Lengths are in cat units, about 25 points each; up is more, the plank is 0.
+//! own pace and stays sharp at any size. Lengths are in cat units, about 14 points each; up is more, the plank is 0.
 use super::*;
 use std::cell::RefCell;
 
@@ -18,10 +18,12 @@ pub const ACTS: [Act; 13] = [Look, Wave, Yawn, Bounce, Sneeze, Hearts, Groom, Si
 /// How long one of its scenes lasts.
 pub const ACT: f64 = 6.4;
 /// Points to a unit, how far down the plank hangs, and how far from its middle the cat may stand.
-const S: f32 = 23.6;
-const FLOOR: f32 = 58.5;
-const RANGE: f32 = 44.0;
-const PLANK: f32 = 66.0;
+const S: f32 = 14.2;
+const FLOOR: f32 = 35.0;
+const RANGE: f32 = 23.0;
+const PLANK: f32 = 36.0;
+/// Its size beside the one these movements were first tried out at.
+const K: f32 = S / 23.6;
 /// Outline.
 const W: f32 = 0.042;
 /// One round of the legs: how far it goes, and how much of it each foot is down.
@@ -547,7 +549,7 @@ impl Pet {
         // ----- getting there -----
         let gap = cue.goal.map_or(0.0, |g| g * RANGE - c.x);
         let falling = c.fall.0 != 0.0 && held.is_none();
-        let walks = cue.pace > 0.0 && gap.abs() > if c.gait > 0.05 { 0.7 } else { 3.0 } && !falling && held.is_none();
+        let walks = cue.pace > 0.0 && gap.abs() > if c.gait > 0.05 { 0.5 } else { 2.0 } && !falling && held.is_none();
         if walks {
             cue.clip = Clip::Stand;
             c.way = gap.signum();
@@ -556,7 +558,7 @@ impl Pet {
         let ct = (now - c.since) as f32;
         c.base = c.from.mix(posture(c.clip, ct, t), ramp(ct, 0.0, if matches!(c.clip, Clip::Leap | Clip::Hang) { 0.14 } else { 0.34 }));
         // Slows into the last steps, and gets up before it goes.
-        let want = if walks && ct > 0.16 && c.face * c.way > 0.3 { (gap.abs() / 7.0).clamp(0.25, 1.0) } else { 0.0 };
+        let want = if walks && ct > 0.16 && c.face * c.way > 0.3 { (gap.abs() / (7.0 * K)).clamp(0.25, 1.0) } else { 0.0 };
         c.gait += (want - c.gait) * (1.0 - (-dt * 11.0).exp());
         if c.gait < 0.004 && !walks {
             c.gait = 0.0;
@@ -584,13 +586,13 @@ impl Pet {
         c.swing.1 += (carried * 0.02).clamp(-0.6, 0.6);
         if let Some(m) = held {
             // Held by the scruff, so the hand is at its neck.
-            let to = (m - hook).clamp(vec2(-RANGE, 14.0), vec2(RANGE, DROP - 10.0));
+            let to = (m - hook).clamp(vec2(-RANGE, 14.0 * K), vec2(RANGE, DROP - 10.0));
             c.x += (to.x - c.x) * (1.0 - (-dt * 22.0).exp());
             let up = (to.y + 1.15 * S - FLOOR).min(-3.0);
             c.fall = ((c.fall.0 + (up - c.fall.0) * (1.0 - (-dt * 22.0).exp())).min(-0.01), 0.0);
         }
         for _ in 0..steps as u32 {
-            let tip = c.x * 0.0006 * (1.0 - c.held);
+            let tip = c.x * 0.0006 / K * (1.0 - c.held);
             c.swing.1 += (-70.0 * (c.swing.0 - tip) - 5.0 * c.swing.1) * h;
             c.swing.0 += c.swing.1 * h;
             c.sag.1 += (-420.0 * c.sag.0 - 16.0 * c.sag.1) * h;
@@ -598,11 +600,11 @@ impl Pet {
             c.jelly.1 += (-260.0 * c.jelly.0 - 11.0 * c.jelly.1) * h;
             c.jelly.0 += c.jelly.1 * h;
             if falling {
-                c.fall.1 += 620.0 * h;
+                c.fall.1 += 620.0 * K * h;
                 c.fall.0 += c.fall.1 * h;
                 if c.fall.0 >= 0.0 {
-                    c.jelly.1 += (c.fall.1 * 0.016).min(2.6);
-                    c.sag.1 += (c.fall.1 * 0.35).min(50.0);
+                    c.jelly.1 += (c.fall.1 / K * 0.016).min(2.6);
+                    c.sag.1 += (c.fall.1 * 0.35).min(50.0 * K);
                     c.fall = (0.0, 0.0);
                     break;
                 }
@@ -615,12 +617,12 @@ impl Pet {
         if ground > 0.02 && q.up <= 0.02 {
             // Down again after a jump.
             c.jelly.1 += 1.5;
-            c.sag.1 += 34.0;
+            c.sag.1 += 34.0 * K;
         }
         c.q = q;
         let eye = c.place(hook, vec2(q.head.x * c.face, q.head.y));
         let aim = match act {
-            Some(a @ (Yarn | Butterfly | Pounce)) => toy(a, vi).map(|(v, _)| (hook + vec2(v.x * S + if a == Butterfly { c.x } else { 0.0 }, FLOOR - v.y * S) - eye) / 26.0),
+            Some(a @ (Yarn | Butterfly | Pounce)) => toy(a, vi).map(|(v, _)| (hook + vec2(v.x * S + if a == Butterfly { c.x } else { 0.0 }, FLOOR - v.y * S) - eye) / (26.0 * K)),
             Some(Look) if !walks => Some(Vec2::ZERO),
             Some(Chase) if vi > 3.9 && vi < 5.4 => Some(vec2((vi * 9.0).cos(), (vi * 9.0).sin())),
             _ => mouse.map(|m| m - eye).filter(|d| d.length() < 420.0).map(|d| d / 60.0),
@@ -647,12 +649,12 @@ impl Pet {
         let ahead = |at: f32| ct >= at && ct - dt < at;
         self.pos = self.cat.middle(hook);
         if snores {
-            self.sparks.push(Spark { at: top, vel: vec2(5.0 * way, -7.0), life: 1.6, bit: Bit::Zed });
+            self.sparks.push(Spark { at: top, vel: vec2(4.0 * way, -6.0), life: 1.6, bit: Bit::Zed });
         }
         if clip == Clip::Sneeze && since > 0.0 && ahead(1.02) {
-            self.cat.sag.1 += 26.0;
+            self.cat.sag.1 += 26.0 * K;
             for _ in 0..10 {
-                let (a, s) = (0.5 * (self.rand() - 0.5), 50.0 + 80.0 * self.rand());
+                let (a, s) = (0.5 * (self.rand() - 0.5), (50.0 + 80.0 * self.rand()) * K);
                 self.sparks.push(Spark { at: nose, vel: vec2(way * a.cos(), a.sin() + 0.1) * s, life: 0.9, bit: Bit::Drop });
             }
         }
@@ -660,7 +662,7 @@ impl Pet {
             for (i, at) in [1.6, 2.1, 2.6, 3.1, 3.6, 4.1, 4.6].into_iter().enumerate() {
                 if vi >= at && vi - dt < at {
                     let (s, up) = (if i % 2 == 0 { 1.0 } else { -1.0 }, self.rand());
-                    self.sparks.push(Spark { at: self.pos + vec2(s * 20.0, -10.0), vel: vec2(s * (8.0 + 8.0 * up), -10.0 - 8.0 * up), life: 1.2, bit: Bit::Heart });
+                    self.sparks.push(Spark { at: self.pos + vec2(s * 20.0, -10.0) * K, vel: vec2(s * (8.0 + 8.0 * up), -10.0 - 8.0 * up), life: 1.2, bit: Bit::Heart });
                 }
             }
         }
@@ -668,38 +670,38 @@ impl Pet {
             let r = self.rand();
             self.note_at = now + 0.9 + 1.0 * r as f64;
             let s = if r < 0.5 { -1.0 } else { 1.0 };
-            self.sparks.push(Spark { at: self.pos + vec2(s * 22.0, -14.0), vel: vec2(s * 9.0, -8.0), life: 1.15, bit: Bit::Note });
+            self.sparks.push(Spark { at: self.pos + vec2(s * 22.0, -14.0) * K, vel: vec2(s * 9.0, -8.0), life: 1.15, bit: Bit::Note });
         }
     }
 
     pub(super) fn draw_cat(&self, p: &Painter, hook: Pos2, now: f64) {
         let c = &self.cat;
         let at = |v: Vec2| hook + turned(v, c.swing.0);
-        let y = FLOOR + c.sag.0 + 1.6;
+        let y = FLOOR + c.sag.0 + 1.3;
         for s in [-1.0f32, 1.0] {
-            p.line_segment([hook + vec2(33.0 * s, -2.0), at(vec2((PLANK - 5.0) * s, y))], Stroke::new(1.4_f32, ROPE));
+            p.line_segment([hook + vec2(22.0 * s, -2.0), at(vec2((PLANK - 3.5) * s, y))], Stroke::new(1.1_f32, ROPE));
         }
         let vi = (now - self.act.0) as f32;
         let act = Some(self.act.1).filter(|_| (0.0..ACT as f32).contains(&vi));
         let toy = act.and_then(|a| toy(a, vi).map(|(v, k)| (a, at(vec2(v.x * S + if a == Butterfly { c.x } else { 0.0 }, FLOOR + c.sag.0 - v.y * S)), k)));
         // The plank, rounded at its ends.
         let bar = |grow: f32, col: Color32| {
-            p.line_segment([at(vec2(-PLANK + 3.0, y)), at(vec2(PLANK - 3.0, y))], Stroke::new(4.0 + grow, col));
+            p.line_segment([at(vec2(-PLANK + 2.0, y)), at(vec2(PLANK - 2.0, y))], Stroke::new(2.9 + grow, col));
             for s in [-1.0f32, 1.0] {
-                p.circle_filled(at(vec2((PLANK - 3.0) * s, y)), (4.0 + grow) / 2.0, col);
+                p.circle_filled(at(vec2((PLANK - 2.0) * s, y)), (2.9 + grow) / 2.0, col);
             }
         };
-        bar(2.0, GINGER.ink);
+        bar(1.5, GINGER.ink);
         bar(0.0, WOOD);
-        p.line_segment([at(vec2(-PLANK + 4.0, y - 1.2)), at(vec2(PLANK - 4.0, y - 1.2))], Stroke::new(1.0_f32, Color32::from_rgb(240, 206, 158)));
+        p.line_segment([at(vec2(-PLANK + 3.0, y - 0.8)), at(vec2(PLANK - 3.0, y - 0.8))], Stroke::new(0.8_f32, Color32::from_rgb(240, 206, 158)));
         if let Some((Pounce, spot, k)) = toy {
-            halo(p, spot, 5.0, Color32::from_rgb(255, 60, 60).gamma_multiply(0.8 * k));
-            p.circle_filled(spot, 1.6 * k, Color32::from_rgb(255, 90, 90));
+            halo(p, spot, 4.0, Color32::from_rgb(255, 60, 60).gamma_multiply(0.8 * k));
+            p.circle_filled(spot, 1.3 * k, Color32::from_rgb(255, 90, 90));
         }
         c.show(p, hook, now);
         match toy {
-            Some((Yarn, spot, k)) => yarn(p, spot, 5.2 * k, (spot.x - hook.x) / 5.2),
-            Some((Butterfly, spot, k)) => butterfly(p, spot, k, now as f32),
+            Some((Yarn, spot, k)) => yarn(p, spot, 5.2 * K * k, (spot.x - hook.x) / (5.2 * K)),
+            Some((Butterfly, spot, k)) => butterfly(p, spot, 0.75 * k, now as f32),
             _ => {}
         }
         self.sparks(p);
@@ -707,10 +709,10 @@ impl Pet {
 }
 
 fn yarn(p: &Painter, c: Pos2, r: f32, roll: f32) {
-    p.circle(c, r + 0.5, CORAL, Stroke::new(1.0_f32, GINGER.ink));
+    p.circle(c, r + 0.4, CORAL, Stroke::new(0.8_f32, GINGER.ink));
     for k in [-0.45f32, 0.0, 0.45] {
         let l = (0..=8).map(|i| i as f32 / 4.0 - 1.0).map(|u| c + turned(vec2(u * (1.0 - k * k).sqrt() * 0.92, k + 0.3 * (1.0 - u * u)) * r, roll)).collect();
-        p.add(Shape::line(l, Stroke::new(0.8_f32, Color32::from_rgb(255, 178, 160))));
+        p.add(Shape::line(l, Stroke::new(0.6_f32, Color32::from_rgb(255, 178, 160))));
     }
 }
 
@@ -719,10 +721,10 @@ fn butterfly(p: &Painter, c: Pos2, k: f32, t: f32) {
     for s in [-1.0f32, 1.0] {
         for (y, w, h, col) in [(-1.6, 3.4, 2.7, Color32::from_rgb(255, 196, 92)), (1.5, 2.5, 2.0, Color32::from_rgb(255, 150, 120))] {
             let wing = (0..16).map(|i| i as f32 / 16.0 * TAU).map(|a| c + vec2(s * flap * (w * 0.95 + a.cos() * w), y + a.sin() * h) * k).collect();
-            p.add(Shape::convex_polygon(wing, col, Stroke::new(0.7_f32, GINGER.ink)));
+            p.add(Shape::convex_polygon(wing, col, Stroke::new(0.55_f32, GINGER.ink)));
         }
     }
-    p.line_segment([c - vec2(0.0, 2.6 * k), c + vec2(0.0, 2.8 * k)], Stroke::new(1.2_f32, GINGER.ink));
+    p.line_segment([c - vec2(0.0, 2.6 * k), c + vec2(0.0, 2.8 * k)], Stroke::new(0.9_f32, GINGER.ink));
 }
 
 // ---------- drawing ----------
@@ -770,7 +772,7 @@ fn ink(c: Rgb) -> Color32 {
 /// Fills the inside of a blob and draws round it. The blob is given by how far each place is from its edge,
 /// less than nothing inside; its edge is found on a grid and its colours are worked out at the grid's corners.
 fn blob(p: &Painter, edge: Color32, at: &dyn Fn(Vec2) -> Pos2, lo: Vec2, hi: Vec2, light: Vec2, far: impl Fn(Vec2) -> f32, col: impl Fn(Vec2, f32, f32) -> Rgb) {
-    const H: f32 = 0.034;
+    const H: f32 = 0.042;
     let (nx, ny) = ((((hi.x - lo.x) / H).ceil() as usize + 2).min(110), (((hi.y - lo.y) / H).ceil() as usize + 2).min(110));
     let spot = |i: usize, j: usize| lo + vec2(i as f32, j as f32) * H;
     // Everything between here and the screen only turns, stretches and moves, so three places tell the rest.
@@ -1023,7 +1025,7 @@ impl Cat {
         });
         let toes = |i: usize| for x in [0.085, 0.135] {
             let g = |y: f32| q.feet[i] + vec2(0.0, 0.115) + turned(vec2(x, y), -q.lift[i]);
-            p.line_segment([body(g(-0.055)), body(g(-0.093) + vec2(0.01, 0.0))], Stroke::new(0.55_f32, fur.ink.gamma_multiply(0.85)));
+            p.line_segment([body(g(-0.055)), body(g(-0.093) + vec2(0.01, 0.0))], Stroke::new(0.45_f32, fur.ink.gamma_multiply(0.85)));
         };
         toes(0);
         let c = root[0];
@@ -1231,7 +1233,7 @@ mod tests {
                     was = Some((c.q, c.x));
                     wide = wide.max(c.x.abs());
                 }
-                assert!(wide <= RANGE && moved > 10.0, "{act:?} {wide} {moved}");
+                assert!(wide <= RANGE && moved > 10.0 * K, "{act:?} {wide} {moved}");
             }
         }
     }
@@ -1269,10 +1271,10 @@ mod tests {
         let hook = pos2(300.0, 100.0);
         let (mut p, dt) = (pet(), 1.0 / 60.0);
         for i in 0..400 {
-            let hand = (120..260).contains(&i).then_some(pos2(290.0, 118.0));
+            let hand = (120..260).contains(&i).then_some(pos2(290.0, 100.0 + 18.0 * K));
             p.step(dt, (i as f32 * dt) as f64, hook, true, Mood::Calm, hand, hand);
             if i == 250 {
-                assert!(p.cat.clip == Clip::Hang && p.cat.fall.0 < -4.0, "{:?}", p.cat.fall);
+                assert!(p.cat.clip == Clip::Hang && p.cat.fall.0 < -4.0 * K, "{:?}", p.cat.fall);
             }
         }
         assert!(p.cat.fall.0 == 0.0 && p.cat.clip != Clip::Hang && p.cat.jelly.0.abs() < 0.05);

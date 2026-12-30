@@ -12,7 +12,7 @@ pub const DROP: f32 = 66.0;
 pub const REACH: f32 = 40.0;
 /// Half the width of window each needs below the notch.
 pub fn room(kind: PetKind) -> f32 {
-    if kind == CAT { 76.0 } else { REACH }
+    if kind == CAT { 46.0 } else { REACH }
 }
 const R: f32 = 13.5;
 const THREAD: f32 = 17.0;
@@ -727,7 +727,7 @@ impl Pet {
 /// One of them sitting for its picture, `hook` being where its thread is tied.
 pub fn portrait(p: &Painter, kind: PetKind, hook: Pos2, now: f64, glad: bool) {
     if kind == CAT {
-        return cat::portrait(p, hook + vec2(-3.0, 55.0), now, glad);
+        return cat::portrait(p, hook + vec2(-1.0, 45.5), now, glad);
     }
     let pos = hook + vec2(0.0, THREAD + 4.3);
     let foot = |i: usize| pos + vec2(0.0, R * 1.05 + 3.4 * i as f32);
@@ -883,7 +883,7 @@ mod tests {
                     let t = 1.0 + (i as f32 * dt) as f64;
                     p.step(dt, t, pos2(200.0, 7.0), p.visiting(t), Mood::Calm, None, None);
                     out = out.max(p.out);
-                    assert!((p.pos.x - 200.0).abs() <= if who == CAT { 60.0 } else { REACH - R + 0.1 } && p.pos.y < 7.0 + DROP - R);
+                    assert!((p.pos.x - 200.0).abs() <= if who == CAT { 40.0 } else { REACH - R + 0.1 } && p.pos.y < 7.0 + DROP - R);
                 }
                 assert!(out == 1.0 && p.out == 0.0 && p.sparks.is_empty() && p.pose.roll == 0.0 && p.spin == 0.0, "{kind:?} {dt} {} {}", p.out, p.sparks.len());
             }
