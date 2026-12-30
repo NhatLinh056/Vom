@@ -104,6 +104,8 @@ pub struct App {
     calm_at: f64,
     /// The cursor is still where it pressed a message, which is no wish to open the notch.
     leave_first: bool,
+    /// Last moment it was not quite closed.
+    shut: f64,
     /// The group of settings showing, and since when.
     section: (Section, f64),
     /// Lists that need the wheel for themselves, as last drawn, and whether they can go up and down.
@@ -235,6 +237,7 @@ impl App {
             away: false,
             calm_at: 0.0,
             leave_first: false,
+            shut: 0.0,
             section: (Section::General, -9.0),
             scrolls: vec![],
             rolled: None,
@@ -529,13 +532,25 @@ impl App {
 
     /// Opening the notch because it says something is undone should land on that thing.
     fn face_tasks(&mut self) {
-        let asked = matches!(self.toast, Some((Toast::Alarm { .. }, _))) || (self.timer.is_none() && !self.playing_shown());
+        let asked = matches!(self.toast, Some((Toast::Alarm { .. }, _)));
         if asked && self.set.shown().any(|t| t == Tab::Today) && !self.data.late(Local::now().naive_local()).is_empty() {
             (self.tab, self.day, self.month) = (Tab::Today, None, 0);
             // Seen now, so it needn't come back when the notch closes.
-            if matches!(self.toast, Some((Toast::Alarm { .. }, _))) {
-                self.toast = None;
-            }
+            self.toast = None;
+        }
+    }
+
+    /// Once closed, the notch is back on its first page for the next time.
+    fn go_home(&mut self, now: f64) {
+        if self.open || self.reveal > 0.0 || self.demo.is_some() || self.probe.is_some() {
+            self.shut = now;
+            return;
+        }
+        // Linking a calendar takes trips to the browser and back.
+        let linking = self.tab == Tab::Settings && self.section.0 == Section::Calendar && now - self.shut < 120.0;
+        if !linking {
+            let home = self.set.shown().find(|t| *t == Tab::Home).or(self.set.shown().next());
+            self.tab = home.unwrap_or(Tab::Home);
         }
     }
 
@@ -1308,6 +1323,7 @@ impl App {
         if quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        self.go_home(now);
         if settings {
             (self.open, self.pinned) = (true, true);
             self.go(Tab::Settings, now);

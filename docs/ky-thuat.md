@@ -44,7 +44,7 @@ Mỗi lần đẩy mã lên `main`, GitHub chạy test, dựng app và bộ cài
 
 ## Tự cập nhật
 
-Một phút sau khi mở, rồi 6 tiếng một lần, Vòm hỏi GitHub bản phát hành mới nhất. Có bản mới thì tải `Vom.exe`, đối chiếu SHA-256 mà GitHub công bố, đổi tên file đang chạy thành `.old` và đặt file mới vào chỗ cũ. Vòm mở lại khi rảnh: notch đang đóng, không có app toàn màn hình, không có nhạc, hẹn giờ hay thông báo.
+Một phút sau khi mở, rồi 6 tiếng một lần, Vòm đọc `cap-nhat.json` của bản phát hành mới nhất trên GitHub (lỗi thì 20 phút sau thử lại). File này do bước phát hành tạo ra, tải nó không tính vào giới hạn 60 lần hỏi API mỗi giờ của mỗi mạng; bản nào thiếu nó thì Vòm mới hỏi API. Có bản mới thì tải `Vom.exe`, đối chiếu SHA-256 ghi trong đó, đổi tên file đang chạy thành `.old` và đặt file mới vào chỗ cũ. Vòm mở lại khi rảnh: notch đang đóng, không có app toàn màn hình, không có nhạc, hẹn giờ hay thông báo.
 
 ## Báo tải file xong
 

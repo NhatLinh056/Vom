@@ -105,4 +105,6 @@ jobs:
             'Tải **Vom-Setup.exe** rồi mở để cài. **Vom.exe** là bản chạy thẳng, không cần cài.' \
             'Vòm chưa có chữ ký số nên Windows có thể hiện "Windows protected your PC": bấm **More info**, rồi **Run anyway**.' \
             'Ai đang dùng Vòm từ bản 1.7 trở đi thì app tự lên bản mới.' >> notes.md
-          gh release create "v$V" out/Vom.exe out/Vom-Setup.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Vòm $V" --notes-file notes.md
+          jq -n --arg v "v$V" --arg sha "sha256:$(sha256sum out/Vom.exe | cut -d' ' -f1)" --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/Vom.exe" \
+            '{tag_name: $v, assets: [{name: "Vom.exe", browser_download_url: $url, digest: $sha}]}' > out/cap-nhat.json
+          gh release create "v$V" out/Vom.exe out/Vom-Setup.exe out/cap-nhat.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Vòm $V" --notes-file notes.md

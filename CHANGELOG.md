@@ -1,5 +1,11 @@
 # Có gì mới
 
+## 1.9.2
+
+- Notch đóng lại thì lần mở sau luôn bắt đầu ở tab Nhà. Đang có lời nhắc việc thì mở thẳng danh sách việc.
+- Sửa lỗi 403 khi tìm bản mới: Vòm không còn dính giới hạn số lần hỏi GitHub của mỗi mạng.
+- Tìm bản mới mà lỗi thì 20 phút sau tự thử lại, không đợi 6 tiếng.
+
 ## 1.9.1
 
 - Cuộn chuột trên lời bài hát lại là lướt lời, không chuyển tab nữa. Cuộn ở chỗ khác trên notch vẫn chuyển tab.

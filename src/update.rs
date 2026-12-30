@@ -4,7 +4,13 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::{Path, PathBuf}, time::Duration};
 
 pub const PAGE: &str = "https://github.com/NhatLinh056/Vom/releases/latest";
-/// Set while building to try updating against a server of one's own.
+/// A small file published with each release, laid out as in the API's answer. Reading it doesn't count towards
+/// the 60 questions an hour that GitHub's API allows everyone behind one address together.
+const LATEST: &str = match option_env!("VOM_UPDATE_LATEST") {
+    Some(a) => a,
+    None => "https://github.com/NhatLinh056/Vom/releases/latest/download/cap-nhat.json",
+};
+/// For a release without that file. These can be set while building to try updating against a server of one's own.
 const API: &str = match option_env!("VOM_UPDATE_API") {
     Some(a) => a,
     None => "https://api.github.com/repos/NhatLinh056/Vom/releases/latest",
@@ -15,6 +21,8 @@ const FILES: &str = match option_env!("VOM_UPDATE_FILES") {
 };
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const EVERY: Duration = Duration::from_secs(6 * 3600);
+/// After a failure, such as no network yet.
+const AGAIN: Duration = Duration::from_secs(20 * 60);
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub enum Update {
@@ -81,7 +89,8 @@ fn swap(exe: &Path, new: &[u8], sha: &str) -> Result<(), String> {
 }
 
 fn once() -> Result<Option<String>, String> {
-    let Some(f) = read(&crate::net::json(API)?, VERSION)? else { return Ok(None) };
+    let news = crate::net::json(LATEST).or_else(|_| crate::net::json(API))?;
+    let Some(f) = read(&news, VERSION)? else { return Ok(None) };
     let exe = std::env::current_exe().map_err(|_| "Không rõ Vòm đang nằm ở đâu.")?;
     swap(&exe, &crate::net::file(&f.url)?, &f.sha)?;
     Ok(Some(f.version))
@@ -112,7 +121,8 @@ pub fn watch(h: Hub) {
         if h.lock().want_updates {
             check(&h);
         }
-        std::thread::sleep(EVERY);
+        let failed = matches!(h.lock().update, Update::Failed(_));
+        std::thread::sleep(if failed { AGAIN } else { EVERY });
     }
 }
 
