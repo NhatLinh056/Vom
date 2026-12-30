@@ -84,11 +84,14 @@ pub struct App {
     /// When the pet next drops by a closed notch, and next takes a turn round an open one.
     visit_at: f64,
     trip_at: f64,
+    act_at: f64,
     /// The tab being left, with when and which way it had come in; and its last picture, fading out.
     leaving: Option<(Tab, (f64, f32))>,
     ghost: Vec<egui::epaint::ClippedShape>,
     /// A full-screen program has just taken over, so memory can go back to Windows.
     pub resting: bool,
+    /// When to hand back what only starting up needed.
+    tidy_at: Option<f64>,
     /// Where a message is standing still on the closed notch, words and all.
     pub words_at: Option<Rect>,
     /// What draws the picture, in a word.
@@ -208,9 +211,11 @@ impl App {
             pet_held: false,
             visit_at: 3600.0,
             trip_at: f64::MAX,
+            act_at: f64::MAX,
             leaving: None,
             ghost: vec![],
             resting: false,
+            tidy_at: Some(25.0).filter(|_| demo.is_none()),
             words_at: None,
             card: if card.starts_with("d3d") { "Direct3D" } else { "OpenGL" },
             ram: (0.0, -9.0),
@@ -569,11 +574,23 @@ impl App {
             // Asked again right now: a game may have started since anyone last looked.
             let free = calm && !self.open && !platform::fullscreen();
             if free {
-                let kind = (self.pet.rand() * pet::VISITS as f32) as u32;
-                self.pet.drop_by(now, kind);
+                let act = self.pet.choose();
+                self.pet.drop_by(now, act);
             }
             // About an hour apart; at a bad moment, a while later.
             self.visit_at = now + if free { 3300.0 + 600.0 * self.pet.rand() as f64 } else { 300.0 };
+        }
+        // Small scenes where it hangs, between flights.
+        if !self.open {
+            self.act_at = f64::MAX;
+        } else if self.act_at == f64::MAX {
+            self.act_at = now + 2.5 + 4.0 * self.pet.rand() as f64;
+        } else if now >= self.act_at {
+            if calm && still && self.pet.out == 1.0 && !self.pet.flying() && !self.pet.acting(now) {
+                let act = self.pet.choose();
+                self.pet.play(now, act);
+            }
+            self.act_at = now + 9.0 + 9.0 * self.pet.rand() as f64;
         }
         if !self.open {
             self.trip_at = f64::MAX;
@@ -581,7 +598,7 @@ impl App {
             // Sometimes right as the notch opens, otherwise after a while.
             self.trip_at = now + if self.pet.rand() < 0.3 { 1.1 } else { 14.0 + 20.0 * self.pet.rand() as f64 };
         } else if now >= self.trip_at {
-            if calm && still && self.pet.out == 1.0 && !ctx.wants_keyboard_input() {
+            if calm && still && self.pet.out == 1.0 && !self.pet.acting(now) && !ctx.wants_keyboard_input() {
                 let stops = self.route(panel);
                 self.pet.wander(now, stops);
             }
@@ -604,7 +621,20 @@ impl App {
             v.push(at(0.55, low));
             return v;
         }
-        let mut v = if self.pet.rand() < 0.5 {
+        let kind = self.pet.rand();
+        let mid = at(0.5, (strip + low) / 2.0);
+        let ring = |n: usize, turns: f32, f: &dyn Fn(f32) -> Vec2| -> Vec<Pos2> { (0..n).map(|i| mid + f(i as f32 / n as f32 * turns * std::f32::consts::TAU)).collect() };
+        let (wide, tall) = (r.width() * 0.36, (low - strip) * 0.5);
+        let mut v = if kind < 0.2 {
+            // A figure of eight.
+            ring(9, 1.0, &|a| vec2(a.sin() * wide, (2.0 * a).sin() * tall))
+        } else if kind < 0.4 {
+            // Round and inwards.
+            ring(9, 2.0, &|a| vec2(a.cos() * wide, a.sin() * tall) * (1.0 - a / 18.0))
+        } else if kind < 0.6 {
+            // Hops along the strip, stopping a moment at each place.
+            [0.72, 0.5, 0.28, 0.08].into_iter().flat_map(|x| [at(x, strip + 4.0), at(x + 0.004, strip + 4.0)]).collect()
+        } else if kind < 0.8 {
             vec![at(0.8, strip + 6.0), at(0.52, strip), at(0.28, strip + 5.0), at(0.08, strip), at(0.1, low), at(0.5, low - 8.0)]
         } else {
             vec![at(0.55, low), at(0.3, strip + 26.0), at(0.08, low - 10.0), at(0.4, strip + 8.0), at(0.75, strip + 18.0)]
@@ -1239,6 +1269,12 @@ impl App {
             let flare = FLARE.min(s.y * 0.4);
             let hook = self.hook();
             self.pet_whims(ctx, now, alarm || hidden, body_of(cx, self.panel()));
+            // Starting up touches a good deal that is never needed again. Handed back once, with the notch at rest;
+            // the tabs are then gone through unseen, so that opening finds its own part still there.
+            if self.tidy_at.is_some_and(|t| now >= t && !self.open && !moving && self.toast.is_none() && !self.pet.acting(now) && (!self.playing() || now > t + 120.0)) {
+                (self.tidy_at, self.resting, self.warm) = (None, true, 0);
+                ctx.request_repaint();
+            }
             // An alarm brings the pet out even while the notch is closed, unless it is hidden for good.
             let show = match self.set.pet {
                 PetWhen::Never => false,
@@ -1344,7 +1380,7 @@ impl App {
                 self.pet.draw(ui.painter(), hook, now);
             }
             // Pinned open with the mouse elsewhere, only the pet stirs.
-            self.quick = self.open && (!self.pinned || touched) || moving || now - self.ticker.since < 0.4 || now - self.line_at < 0.5 || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.toast.is_some() && !self.guiding || self.gone.is_some() || self.pet_held || self.pet.greeting(now) || self.pet.visiting(now) || self.pet.flying()
+            self.quick = self.open && (!self.pinned || touched) || moving || now - self.ticker.since < 0.4 || now - self.line_at < 0.5 || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.toast.is_some() && !self.guiding || self.gone.is_some() || self.pet_held || self.pet.greeting(now) || self.pet.acting(now) || self.pet.flying()
                 || ctx.input(|i| i.pointer.any_down() || i.pointer.is_moving() || i.smooth_scroll_delta != Vec2::ZERO);
             self.flowing = moving || now - self.turn.0 < 0.45 || now - self.face.1 < 0.4 || self.gone.is_some();
             if self.flowing {
@@ -1397,6 +1433,9 @@ impl App {
         }
         if let Some(t) = self.save_at {
             wait = wait.min((t - now).max(0.02));
+        }
+        if let Some(t) = self.tidy_at {
+            wait = wait.min((t - now).max(1.0));
         }
         if let Some(t) = self.greet_at {
             wait = wait.min((t - now).max(0.1));

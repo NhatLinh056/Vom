@@ -397,9 +397,6 @@ impl App {
         let events = self.hub.lock().events.clone();
         let (signed, adding) = { let l = self.hub.lock(); (l.google.is_some(), l.adding) };
         let wall = Local::now().naive_local();
-        let typed = task_text::parse(&self.task_in, wall, self.day);
-        // Without a time there is nothing to put in a calendar, so it stays a task.
-        let event = typed.start.filter(|_| signed && self.to_google).map(|s| (s, typed.end.unwrap_or(s + chrono::Duration::hours(1))));
         let r = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let hint = if signed && self.to_google { "Thêm lịch: mai 9h họp" } else { "Thêm việc: mai 9h nộp bài" };
@@ -409,6 +406,10 @@ impl App {
             }
             r
         }).inner;
+        // Read after the field has taken this frame's letters: the last few can come together with Enter.
+        let typed = task_text::parse(&self.task_in, wall, self.day);
+        // Without a time there is nothing to put in a calendar, so it stays a task.
+        let event = typed.start.filter(|_| signed && self.to_google).map(|s| (s, typed.end.unwrap_or(s + chrono::Duration::hours(1))));
         if entered(ui, &r) && !self.task_in.trim().is_empty() && !adding {
             match event {
                 Some((s, e)) => self.hub.google_add(std::mem::take(&mut self.task_in), typed.title.clone(), s, e),

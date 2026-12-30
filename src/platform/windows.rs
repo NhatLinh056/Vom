@@ -85,6 +85,10 @@ fn smooth() {
 /// when nothing will be drawn for a while.
 pub fn trim() {
     unsafe {
+        // First what the allocator holds on to without using it.
+        // HEAP_OPTIMIZE_RESOURCES_INFORMATION: its version, 1, and no flags.
+        let all = [1u32, 0];
+        let _ = HeapSetInformation(None, HeapOptimizeResources, Some(&all as *const _ as _), size_of_val(&all));
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }

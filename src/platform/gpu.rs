@@ -38,6 +38,30 @@ float4 ps(Point i) : SV_Target {
     return c;
 }";
 
+/// The shaders made ready for the card. Making them pulls in the whole compiler, so what it gives is kept
+/// in a file: later starts are quicker and lighter. `anew` leaves the file out of it.
+fn shaders(anew: bool) -> Option<(Vec<u8>, Vec<u8>)> {
+    use sha2::{Digest, Sha256};
+    let name: String = Sha256::digest(SHADER).iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let file = crate::store::dir().join(format!("shader-{name}.bin"));
+    let read = || {
+        let all = std::fs::read(&file).ok()?;
+        // Length of the first, the two, and a sum over both.
+        let n = u32::from_le_bytes(all.get(..4)?.try_into().ok()?) as usize;
+        let (body, sum) = (all.get(4..all.len().checked_sub(32)?)?, &all[all.len() - 32..]);
+        (Sha256::digest(body)[..] == *sum && n < body.len()).then(|| (body[..n].to_vec(), body[n..].to_vec()))
+    };
+    if let Some(both) = Some(()).filter(|_| !anew).and_then(|_| read()) {
+        return Some(both);
+    }
+    let both = compile()?;
+    let body = [&both.0[..], &both.1[..]].concat();
+    let all = [&(both.0.len() as u32).to_le_bytes()[..], &body, &Sha256::digest(&body)[..]].concat();
+    let _ = std::fs::create_dir_all(crate::store::dir());
+    let _ = std::fs::write(&file, all);
+    Some(both)
+}
+
 /// The compiler comes with Windows and is let go again right after.
 fn compile() -> Option<(Vec<u8>, Vec<u8>)> {
     type Compile = unsafe extern "system" fn(*const c_void, usize, PCSTR, *const c_void, *const c_void, PCSTR, PCSTR, u32, u32, *mut *mut c_void, *mut *mut c_void) -> i32;
@@ -81,7 +105,13 @@ impl Card {
             D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, Some(&levels), D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut cx)).ok()?;
             let dev: ID3D11Device = dev?;
             let comp = if plain { None } else { Some(DCompositionCreateDevice(&dev.cast::<IDXGIDevice>().ok()?).ok()?) };
-            Some(Self { cx: cx?, dev, comp, code: compile()? })
+            let code = shaders(false)?;
+            let fits = |code: &(Vec<u8>, Vec<u8>)| {
+                let (mut v, mut p) = (None, None);
+                dev.CreateVertexShader(&code.0, None, Some(&mut v)).and(dev.CreatePixelShader(&code.1, None, Some(&mut p))).is_ok()
+            };
+            let code = if fits(&code) { code } else { shaders(true).filter(fits)? };
+            Some(Self { cx: cx?, dev, comp, code })
         }
     }
 
@@ -128,7 +158,8 @@ impl Heap {
         unsafe {
             let need = total * size_of::<T>();
             if self.buf.is_none() || need > self.room {
-                self.room = need.next_power_of_two().max(4096);
+                // Room for an open notch from the start: making a bigger one just as it opens would cost a frame.
+                self.room = need.next_power_of_two().max(if self.kind == D3D11_BIND_CONSTANT_BUFFER { 256 } else { 1 << 18 });
                 let d = D3D11_BUFFER_DESC { ByteWidth: self.room as u32, Usage: D3D11_USAGE_DYNAMIC, BindFlags: self.kind.0 as u32, CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32, ..Default::default() };
                 self.buf = None;
                 card.dev.CreateBuffer(&d, None, Some(&mut self.buf))?;
