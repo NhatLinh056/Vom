@@ -32,7 +32,15 @@ fn downloads() -> Option<PathBuf> {
 
 /// Runs until the folder can no longer be watched.
 pub fn watch(h: &Hub) -> Option<()> {
-    let dir = downloads()?;
+    each(&downloads()?, |path, bytes| {
+        h.lock().toast(Toast::File { path, size: size(bytes), more: 0 });
+        h.ctx.request_repaint();
+        true
+    })
+}
+
+/// Calls `done` with every finished download and its size, until it answers false.
+fn each(dir: &std::path::Path, mut done: impl FnMut(PathBuf, u64) -> bool) -> Option<()> {
     let path: Vec<u16> = dir.as_os_str().to_string_lossy().encode_utf16().chain([0]).collect();
     let folder = Folder(unsafe {
         CreateFileW(PCWSTR(path.as_ptr()), FILE_LIST_DIRECTORY.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None).ok()?
@@ -50,8 +58,9 @@ pub fn watch(h: &Hub) -> Option<()> {
                 FILE_ACTION_RENAMED_NEW_NAME if names.new_name(&name) => {
                     let path = dir.join(&name);
                     if let Some(m) = std::fs::metadata(&path).ok().filter(|m| m.is_file()) {
-                        h.lock().toast(Toast::File { path, size: size(m.len()), more: 0 });
-                        h.ctx.request_repaint();
+                        if !done(path, m.len()) {
+                            return Some(());
+                        }
                     }
                 }
                 _ => {}
@@ -60,14 +69,18 @@ pub fn watch(h: &Hub) -> Option<()> {
     }
 }
 
+/// Read byte by byte: Windows starts every entry on a 4-byte boundary, but not everything that stands in
+/// for Windows does.
 fn entries(buf: &[u32], n: usize) -> Vec<(FILE_ACTION, String)> {
+    let b: Vec<u8> = buf.iter().flat_map(|w| w.to_le_bytes()).take(n).collect();
+    let word = |at: usize| b.get(at..at + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize);
     let mut out = vec![];
     let mut at = 0;
     // Each entry: offset of the next, what happened, length of the name in bytes, the name.
-    while at + 12 <= n.min(buf.len() * 4) {
-        let (next, what, len) = (buf[at / 4] as usize, buf[at / 4 + 1], buf[at / 4 + 2] as usize / 2);
-        let name: Vec<u16> = buf[at / 4 + 3..].iter().flat_map(|w| [*w as u16, (*w >> 16) as u16]).take(len).collect();
-        out.push((FILE_ACTION(what), String::from_utf16_lossy(&name)));
+    while let (Some(next), Some(what), Some(len)) = (word(at), word(at + 4), word(at + 8)) {
+        let Some(name) = b.get(at + 12..at + 12 + len) else { break };
+        let name: Vec<u16> = name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        out.push((FILE_ACTION(what as u32), String::from_utf16_lossy(&name)));
         if next == 0 {
             break;
         }
@@ -81,4 +94,31 @@ pub fn show(path: &std::path::Path) {
     use std::os::windows::process::CommandExt;
     // Explorer reads its own command line, where only the path may be in quotes. A file name can't hold any.
     let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, sync::mpsc, time::Duration};
+    #[test]
+    fn sees_every_download() {
+        let d = std::env::temp_dir().join(format!("vom-tải-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let dir = d.clone();
+        std::thread::spawn(move || super::each(&dir, |p, n| tx.send((p, n)).is_ok()));
+        std::thread::sleep(Duration::from_millis(500));
+        let mut missed = vec![];
+        for i in 0..40 {
+            let (part, name) = (d.join(format!("{i}.crdownload")), d.join(format!("bài {i}.zip")));
+            fs::write(&part, vec![7; 1000 + i]).unwrap();
+            fs::rename(&part, &name).unwrap();
+            fs::write(d.join(format!("{i}.txt")), "x").unwrap();
+            if rx.recv_timeout(Duration::from_secs(1)) != Ok((name, 1000 + i as u64)) {
+                missed.push(i);
+            }
+        }
+        assert!(missed.is_empty(), "{missed:?}");
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
 }

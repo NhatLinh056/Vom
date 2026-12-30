@@ -34,10 +34,18 @@ jobs:
           mkdir out
           cp target/x86_64-pc-windows-gnu/release/vom.exe out/Vom.exe
           makensis -V2 -DVERSION=${{ steps.v.outputs.version }} -DEXE=../out/Vom.exe -DOUT=../out/Vom-Setup.exe installer/vom.nsi
+      - run: |
+          mkdir tests
+          exe=$(cargo test --locked --no-run --target x86_64-pc-windows-gnu --message-format=json | jq -r 'select(.executable != null) | .executable')
+          cp "$exe" tests/vom-tests.exe
       - uses: actions/upload-artifact@v4
         with:
           name: vom
           path: out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tests
+          path: tests
 
   windows:
     needs: build
@@ -49,8 +57,12 @@ jobs:
         with:
           name: vom
           path: out
+      - uses: actions/download-artifact@v4
+        with:
+          name: tests
+          path: tests
       - shell: pwsh
-        run: ./installer/try.ps1 -Setup out/Vom-Setup.exe -Shot shot.png
+        run: ./installer/try.ps1 -Setup out/Vom-Setup.exe -Shot shot.png -Tests tests/vom-tests.exe
       - if: always()
         uses: actions/upload-artifact@v4
         with:

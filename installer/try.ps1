@@ -1,10 +1,16 @@
 ﻿# Cài, mở thử, báo tải file, rồi gỡ, trên một máy Windows thật.
-param([string]$Setup, [string]$Shot)
+param([string]$Setup, [string]$Shot, [string]$Tests)
 $ErrorActionPreference = 'Stop'
 $dir = "$env:LOCALAPPDATA\Programs\Vom"
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $gone = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vom'
 function Check($what, $ok) { if ($ok) { "ok    $what" } else { throw "HỎNG  $what" } }
+
+# Các test riêng cho Windows.
+if ($Tests) {
+    & $Tests --test-threads 4
+    Check 'test' ($LASTEXITCODE -eq 0)
+}
 
 Start-Process $Setup -ArgumentList '/S' -Wait
 Check 'có Vom.exe' (Test-Path "$dir\Vom.exe")
@@ -28,6 +34,17 @@ $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
 [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
 $i.Save((Join-Path (Get-Location) $Shot))
+
+# Chữ vàng của thông báo nằm giữa mép trên màn hình.
+$gold = 0
+for ($x = [int]($b.Width / 2) - 200; $x -lt $b.Width / 2 + 200; $x++) {
+    for ($y = 0; $y -lt 60; $y++) {
+        $c = $i.GetPixel($x, $y)
+        if ($c.R -gt 200 -and $c.G -gt 150 -and $c.B -lt 120) { $gold++ }
+    }
+}
+"Điểm ảnh vàng: $gold"
+Check 'notch báo tải xong' ($gold -gt 60)
 
 # Cài đè lúc app đang chạy, rồi gỡ.
 Start-Process $Setup -ArgumentList '/S' -Wait

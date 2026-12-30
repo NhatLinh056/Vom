@@ -101,6 +101,8 @@ pub struct App {
     away: bool,
     /// Since when nothing has been going on, and whether the new version has been started.
     calm_at: f64,
+    /// The cursor is still where it pressed a message, which is no wish to open the notch.
+    leave_first: bool,
     renewed: bool,
     /// Rows in sight that it can fly between.
     perches: std::cell::RefCell<Vec<Rect>>,
@@ -224,6 +226,7 @@ impl App {
             ram: (0.0, -9.0),
             away: false,
             calm_at: 0.0,
+            leave_first: false,
             renewed: false,
             perches: Default::default(),
             pet_seen: 0.0,
@@ -1234,6 +1237,7 @@ impl App {
         let held = self.open && ctx.input(|i| i.pointer.any_down());
         let want = hovering || dragging || self.pinned || typing || held;
         if self.demo.is_none() {
+            self.leave_first &= hovering;
             // A press on "downloaded" shows the file, so the notch must not open under the cursor.
             let file = match &self.toast {
                 Some((Toast::File { path, .. }, _)) if !self.open => Some(path.clone()),
@@ -1241,8 +1245,8 @@ impl App {
             };
             if let Some(path) = file.as_ref().filter(|_| hovering && pressed) {
                 platform::show_file(path);
-                self.toast = None;
-            } else if file.is_some() && !dragging {
+                (self.toast, self.leave_first) = (None, true);
+            } else if file.is_some() && !dragging || self.leave_first && hovering {
                 self.edge_since = None;
             } else if self.open != want && (want == false || self.set.open_on_hover) {
                 let since = *self.edge_since.get_or_insert(now);
@@ -1257,7 +1261,7 @@ impl App {
             } else {
                 self.edge_since = None;
             }
-            if hovering && pressed && !self.open && file.is_none() {
+            if hovering && pressed && !self.open && file.is_none() && !self.leave_first {
                 self.face_tasks();
                 self.open = true;
             }
