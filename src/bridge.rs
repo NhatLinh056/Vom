@@ -5,7 +5,7 @@ use crate::{core::ics::Event, google::{self, Fail}, live::Hub};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{sync::{Arc, OnceLock}, time::Duration};
+use std::{sync::{Arc, OnceLock}, time::{Duration, Instant}};
 
 type R<T> = Result<T, String>;
 
@@ -97,16 +97,27 @@ impl Hub {
         };
         self.go(move |h| {
             let mut last = String::new();
+            // The address found, and when it was last tried. Someone fixing a setting on Google's page keeps
+            // the same address, so it is tried again on its own.
+            let mut found: Option<(String, Instant)> = None;
             for _ in 0..2250 {
-                {
+                let failed = {
                     let l = h.lock();
                     if !l.bridge_wait || l.bridge_round != round {
                         return;
                     }
+                    !l.bridge_busy && !l.bridge_err.is_empty()
+                };
+                if let Some((url, at)) = found.as_mut().filter(|f| failed && f.1.elapsed() > Duration::from_secs(8)) {
+                    *at = Instant::now();
+                    h.try_script(url.clone(), key.clone());
                 }
                 if let Some(t) = crate::platform::clipboard_text().filter(|t| *t != last) {
                     match copied(&t) {
-                        Some(Ok(url)) => h.try_script(url, key.clone()),
+                        Some(Ok(url)) => {
+                            found = Some((url.clone(), Instant::now()));
+                            h.try_script(url, key.clone());
+                        }
                         Some(Err(e)) => h.set(|l| l.bridge_err = e),
                         None => {}
                     }
@@ -122,7 +133,7 @@ impl Hub {
     pub fn try_script(&self, url: String, key: String) {
         let round = {
             let mut l = self.lock();
-            (l.bridge_busy, l.bridge_err) = (true, String::new());
+            l.bridge_busy = true;
             l.bridge_round
         };
         self.go(move |h| {
@@ -135,6 +146,7 @@ impl Hub {
                 l.bridge_busy = false;
                 match r {
                     Ok(()) => {
+                        l.bridge_err.clear();
                         l.bridge_wait = false;
                         l.bridge_new = Some(b.url.clone());
                         l.bridge = Some(Arc::new(b));
@@ -245,5 +257,17 @@ mod tests {
     fn the_script_carries_the_key() {
         let (a, b) = (new_key().unwrap(), new_key().unwrap());
         assert!(a != b && a.len() >= 40 && script(&a).contains(&format!("'{a}'")) && !script(&a).contains("{KEY}"));
+    }
+
+    /// Vietnamese and line ends must come through the clipboard whole, or Google won't run the script.
+    #[cfg(windows)]
+    #[test]
+    fn copies_the_script() {
+        let text = script("k");
+        let copied = (0..20).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            crate::platform::copy_text(&text) && crate::platform::clipboard_text().is_some_and(|t| t.replace("\r\n", "\n") == text)
+        });
+        assert!(copied, "{:?}", crate::platform::clipboard_text());
     }
 }

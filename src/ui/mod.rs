@@ -1687,11 +1687,11 @@ struct Demo {
     asked: bool,
 }
 
-const SHOTS: [(&str, Option<Tab>); 30] = [
+const SHOTS: [(&str, Option<Tab>); 32] = [
     ("01-ranh", None), ("02-loi-nhac", None), ("03-am-luong", None), ("04-hen-gio", None),
     ("05-nha", Some(Tab::Home)), ("06-nhac", Some(Tab::Music)), ("07-hom-nay", Some(Tab::Today)), ("08-hen-gio", Some(Tab::Timer)),
     ("09-ke-file", Some(Tab::Shelf)), ("10-cai-dat", Some(Tab::Settings)), ("11-chao", None), ("12-nhac-khong-bao-gio", Some(Tab::Music)), ("13-them-lich", Some(Tab::Today)), ("14-an-loi", Some(Tab::Music)), ("15-viec-tre", None), ("16-viec-tre-khi-nghe-nhac", None), ("17-viec-tre-hom-nay", Some(Tab::Today)), ("18-noi-lich", Some(Tab::Settings)), ("19-da-noi", Some(Tab::Settings)), ("20-an-nhac", None), ("21-tai-xong", None),
-    ("22-cai-tab", Some(Tab::Settings)), ("23-cai-dom", Some(Tab::Settings)), ("24-cai-nhac", Some(Tab::Settings)), ("25-cai-lich", Some(Tab::Settings)), ("26-cai-viec", Some(Tab::Settings)), ("27-cai-bao", Some(Tab::Settings)), ("28-nha-khong-nuoc", Some(Tab::Home)), ("29-cai-vom", Some(Tab::Settings)), ("30-cai-tab-khong-nuoc", Some(Tab::Settings)),
+    ("22-cai-tab", Some(Tab::Settings)), ("23-cai-dom", Some(Tab::Settings)), ("24-cai-nhac", Some(Tab::Settings)), ("25-cai-lich", Some(Tab::Settings)), ("26-cai-viec", Some(Tab::Settings)), ("27-cai-bao", Some(Tab::Settings)), ("28-nha-khong-nuoc", Some(Tab::Home)), ("29-cai-vom", Some(Tab::Settings)), ("30-cai-tab-khong-nuoc", Some(Tab::Settings)), ("31-noi-them-lich", Some(Tab::Settings)), ("32-da-noi-them-lich", Some(Tab::Settings)),
 ];
 
 impl Demo {
@@ -1791,7 +1791,7 @@ impl App {
         }
         self.hub.lock().power = Some(if d.step == 27 { Power { percent: 45, plugged: false } } else { Power { percent: 78, plugged: true } });
         self.section.0 = match d.step {
-            17 | 18 => Section::Calendar,
+            17 | 18 | 30 | 31 => Section::Calendar,
             21..=26 => Section::ALL[d.step - 20],
             28 => Section::About,
             29 => Section::Tabs,
@@ -1803,6 +1803,12 @@ impl App {
         }
         (self.set.water, self.set.water_every_min) = (d.step != 27 && d.step != 29, if d.step == 21 { 60 } else { 0 });
         self.hub.lock().link_wait = d.step == 17;
+        if d.step >= 30 {
+            self.set.calendars = vec!["0".into()];
+            self.more_google = false;
+            let mut l = self.hub.lock();
+            (l.bridge_wait, l.bridge) = (d.step == 30, (d.step == 31).then(|| std::sync::Arc::new(Bridge { url: String::new(), key: String::new() })));
+        }
         self.set.music_in_notch = d.step != 19;
         if d.step == 19 {
             self.data.tasks.clear();

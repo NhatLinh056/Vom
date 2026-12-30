@@ -575,7 +575,7 @@ impl App {
         } else if let (Some((s, e)), false) = (event, self.task_in.trim().is_empty()) {
             // Says what Enter will do before anything leaves the machine.
             let day = match (s.date() - today).num_days() { 0 => "hôm nay".into(), 1 => "mai".into(), _ => format!("{} {}", net::weekday(s.date()), s.format("%d/%m")) };
-            row(ui, &format!("Enter: lên Google {day}, {} đến {}", s.format("%H:%M"), e.format("%H:%M")), plain(11.0), GREEN);
+            row(ui, &format!("Enter: lên Google {day}, {}-{}", s.format("%H:%M"), e.format("%H:%M")), plain(11.0), GREEN);
         } else if signed && self.to_google && !self.task_in.trim().is_empty() {
             note(ui, "Chưa có giờ nên sẽ lưu thành việc.");
         }
@@ -917,7 +917,10 @@ impl App {
         if signed && n == 0 {
             return group(ui, "Google Calendar", |ui| self.google_setting(ui));
         }
-        dirty |= group(ui, "Google Calendar", |ui| self.link_setting(ui, waiting, now));
+        // The steps on Google's page need the room.
+        if !self.hub.lock().bridge_wait {
+            dirty |= group(ui, "Google Calendar", |ui| self.link_setting(ui, waiting, now));
+        }
         if waiting {
             return dirty;
         }
@@ -929,7 +932,7 @@ impl App {
         let other = l.bridge.is_none() && !l.bridge_wait;
         drop(l);
         if other {
-            dirty |= group(ui, "", |ui| fold(ui, &mut self.more_google, "Nâng cao: dùng ứng dụng Google riêng") && self.google_setting(ui));
+            dirty |= group(ui, "", |ui| fold(ui, &mut self.more_google, "Nâng cao: ứng dụng riêng") && self.google_setting(ui));
         }
         dirty
     }
@@ -954,18 +957,18 @@ impl App {
         } else if waiting {
             ui.horizontal(|ui| {
                 note(ui, if busy { "Đang thử link…" } else { "Đang chờ link…" });
-                ui.spinner();
-                copy = ui.button("Chép lại mã").clicked();
-                show = ui.button("Mở lại trang").clicked();
+                ui.add(egui::Spinner::new().size(12.0));
+                copy = ui.button("Chép lại").on_hover_text("Chép lại đoạn mã để dán").clicked();
+                show = ui.button("Mở trang").clicked();
                 if ui.button("Hủy").clicked() {
                     self.hub.bridge_stop();
                 }
             });
             steps(ui, &[
-                "Trang vừa mở: xóa hết chữ có sẵn, Ctrl+V, rồi Ctrl+S.",
-                "Triển khai > Triển khai mới > loại Ứng dụng web.",
-                "Ai có quyền truy cập: chọn Bất kỳ ai, bấm Triển khai.",
-                "Cho phép. Google cảnh báo thì bấm Nâng cao > Đi tới.",
+                "Trang vừa mở: xóa hết, Ctrl+V, Ctrl+S.",
+                "Triển khai > Triển khai mới > Ứng dụng web.",
+                "Quyền truy cập: Bất kỳ ai. Bấm Triển khai.",
+                "Cho phép. Có cảnh báo: Nâng cao > Đi tới.",
                 "Sao chép link Ứng dụng web. Vòm tự nối.",
             ]);
         } else {
@@ -985,7 +988,7 @@ impl App {
                     let ok = platform::copy_text(&crate::bridge::script(&k));
                     self.hub.await_script(k);
                     if !ok {
-                        self.hub.lock().bridge_err = "Chưa chép được mã. Bấm Chép lại mã.".into();
+                        self.hub.lock().bridge_err = "Chưa chép được mã. Bấm Chép lại.".into();
                     }
                 }
                 Err(e) => (show, self.hub.lock().bridge_err) = (false, e),

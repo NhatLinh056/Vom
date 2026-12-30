@@ -1,5 +1,10 @@
 # Có gì mới
 
+## 1.9.3
+
+- Thêm sự kiện lên Google Calendar ngay trong Vòm: gõ "mai 9h họp" ở tab Hôm nay rồi Enter, không mở trình duyệt và không cần Google Cloud. Cài một lần ở Cài đặt > Lịch Google, Vòm chép sẵn mã và tự nhận link.
+- Sự kiện vừa thêm hiện ngay trong Vòm, không đợi lịch tải lại.
+
 ## 1.9.2
 
 - Notch đóng lại thì lần mở sau luôn bắt đầu ở tab Nhà. Đang có lời nhắc việc thì mở thẳng danh sách việc.

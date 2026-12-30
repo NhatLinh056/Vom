@@ -28,6 +28,7 @@ makensis -DVERSION=1.7.0 -DEXE=../vom.exe -DOUT=../Vom-Setup.exe installer/vom.n
 | `src/platform/` | Mọi thứ gọi vào Windows: cửa sổ, vẽ bằng Direct3D 11, nhạc, âm lượng, pin, thư mục Downloads |
 | `src/net.rs` | Kết nối ra ngoài |
 | `src/google.rs` | Đăng nhập và đồng bộ Google Calendar |
+| `src/bridge.rs`, `src/bridge.js` | Thêm sự kiện qua đoạn Apps Script trong tài khoản của người dùng |
 | `src/update.rs` | Tìm, kiểm tra và thay bản mới |
 | `src/live.rs` | Trạng thái chung và các luồng nền |
 | `src/store.rs` | Cài đặt và dữ liệu trên máy |
