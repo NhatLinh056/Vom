@@ -1,5 +1,9 @@
 # Có gì mới
 
+## 2.0.3
+
+- Sửa lỗi Vòm tự chuyển sang OpenGL, tốn RAM hơn, chỉ vì lúc nó tự kiểm tra hình thì có thứ khác đang che notch hoặc máy đang khóa. Máy nào đã vẽ được bằng Direct3D thì giữ luôn cách đó.
+
 ## 2.0.2
 
 - Mây nhỏ lại ngang cỡ Đóm, xích đu hẹp gần một nửa nên đỡ chiếm chỗ hơn nhiều.

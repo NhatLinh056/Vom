@@ -35,7 +35,7 @@ makensis -DVERSION=1.7.0 -DEXE=../vom.exe -DOUT=../Vom-Setup.exe installer/vom.n
 | `src/ui/` | Giao diện, Đóm (`pet.rs`) và Mây (`pet/cat.rs`) |
 | `installer/` | Bộ cài, và kịch bản cài thử trên Windows |
 
-Vòm vẽ bằng Direct3D 11. Máy nào không hiện được hình thì Vòm tự mở lại bằng OpenGL và ghi nhớ trong `%APPDATA%\Vom\opengl.txt`.
+Vòm vẽ bằng Direct3D 11. Lần đầu, Vòm nhìn lại màn hình xem notch có hiện thật không. Thấy rồi thì ghi tên card vào `%APPDATA%\Vom\direct3d.txt` và không kiểm tra nữa. Tìm vài giây không thấy thì mở lại bằng OpenGL và ghi vào `opengl.txt`; lần mở sau vẫn thử Direct3D thêm một lần.
 
 ## Phát hành
 

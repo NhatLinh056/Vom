@@ -23,8 +23,43 @@ struct Live {
     shown: bool,
     began: Instant,
     plain: bool,
-    /// Looks taken at the screen to see whether the notch is there; none once it was.
-    looks: Option<u32>,
+    /// Whether the notch shows on this card's screen; nothing once that is known.
+    doubt: Option<Doubt>,
+    /// What the card calls itself.
+    about: String,
+}
+
+/// Looks at the screen in search of the first message. Something else can lie over the notch for a moment, above
+/// all just after signing in or waking, so only looks spread over a few seconds count against it.
+#[derive(Default)]
+struct Doubt {
+    misses: u32,
+    last: Option<Instant>,
+}
+
+impl Doubt {
+    const EVERY: Duration = Duration::from_millis(250);
+
+    fn due(&self, now: Instant) -> bool {
+        self.last.is_none_or(|t| now.duration_since(t) >= Self::EVERY)
+    }
+    /// `seen` is nothing when the screen couldn't be judged. Gives the verdict once there is one.
+    fn look(&mut self, seen: Option<bool>, now: Instant) -> Option<bool> {
+        self.last = Some(now);
+        match seen? {
+            true => Some(true),
+            false => {
+                self.misses += 1;
+                (self.misses >= 12).then_some(false)
+            }
+        }
+    }
+}
+
+/// How often this version has failed here, from what was noted.
+fn strikes(note: &str) -> u32 {
+    let mut it = note.split_whitespace();
+    if it.next() == Some(env!("CARGO_PKG_VERSION")) { it.next().and_then(|n| n.parse().ok()).unwrap_or(1) } else { 0 }
 }
 
 struct Runner {
@@ -40,13 +75,15 @@ struct Runner {
 
 /// Runs until the app closes. False when this way of drawing isn't to be had and nothing was started.
 pub fn run(view: &ViewportBuilder) -> bool {
-    // It failed on this machine before; only another version tries again.
+    // Once may have been bad luck, so the next start tries again. After twice only another version does.
     let note = crate::store::dir().join("opengl.txt");
-    if std::fs::read_to_string(&note).is_ok_and(|v| v == env!("CARGO_PKG_VERSION")) {
+    let before = strikes(&std::fs::read_to_string(&note).unwrap_or_default());
+    if before >= 2 {
         return false;
     }
     let plain = std::env::var_os("VOM_PLAIN_WINDOW").is_some();
     let Some(card) = Card::new(plain) else { return false };
+    let trusted = proven(&card.name());
     let Ok(events) = EventLoop::<Instant>::with_user_event().build() else { return false };
     let ctx = Context::default();
     ctx.set_embed_viewports(false);
@@ -63,13 +100,24 @@ pub fn run(view: &ViewportBuilder) -> bool {
     if r.failed {
         drop(r);
         let _ = std::fs::create_dir_all(crate::store::dir());
-        let _ = std::fs::write(note, env!("CARGO_PKG_VERSION"));
+        // Where it has been seen to work, a failure passes.
+        let n = if trusted { 1 } else { before + 1 };
+        let _ = std::fs::write(note, format!("{} {n}", env!("CARGO_PKG_VERSION")));
         // An event loop can be made only once in a process, so the other way starts afresh.
         if let Ok(me) = std::env::current_exe() {
             let _ = std::process::Command::new(me).arg("--gl").spawn();
         }
     }
     true
+}
+
+/// Names the card the notch has been seen on.
+fn proof() -> std::path::PathBuf {
+    crate::store::dir().join("direct3d.txt")
+}
+
+fn proven(card: &str) -> bool {
+    std::fs::read_to_string(proof()).is_ok_and(|p| p == card)
 }
 
 fn handle(w: &Window) -> HWND {
@@ -94,21 +142,26 @@ impl Runner {
         let surface = Surface::new(card, handle(&window), window.inner_size().into()).ok()?;
         let state = egui_winit::State::new(self.ctx.clone(), ViewportId::ROOT, &window, Some(window.scale_factor() as f32), window.theme(), None);
         let app = App::new(&self.ctx, handle(&window), &about, None);
-        Some(Live { window, state, app, surface: Some(surface), info: ViewportInfo::default(), shown: false, began: Instant::now(), plain: self.plain, looks: Some(0) })
+        Some(Live { window, state, app, surface: Some(surface), info: ViewportInfo::default(), shown: false, began: Instant::now(), plain: self.plain, doubt: (!proven(&about)).then(Doubt::default), about })
     }
 }
 
 impl Live {
     /// The first message on the notch is looked for on the real screen. If it never shows, this way of drawing
-    /// fails silently here.
+    /// fails silently here. Once it has shown, this card is trusted for good.
     fn invisible(&mut self, ppp: f32) -> bool {
-        let (Some(n), Some(r)) = (self.looks, self.app.words_at) else { return false };
-        if super::seen(handle(&self.window), r, ppp) {
-            self.looks = None;
-            return false;
+        let now = Instant::now();
+        let (Some(d), Some(r)) = (self.doubt.as_mut().filter(|d| d.due(now)), self.app.words_at) else { return false };
+        let verdict = d.look(super::seen(handle(&self.window), r, ppp), now);
+        if verdict.is_some() {
+            self.doubt = None;
         }
-        self.looks = Some(n + 1);
-        n >= 40
+        if verdict == Some(true) {
+            let _ = std::fs::create_dir_all(crate::store::dir());
+            let _ = std::fs::write(proof(), &self.about);
+            let _ = std::fs::remove_file(crate::store::dir().join("opengl.txt"));
+        }
+        verdict == Some(false)
     }
 
     /// One frame. Gives how long until the next is wanted, or nothing to close.
@@ -199,6 +252,7 @@ impl ApplicationHandler<Instant> for Runner {
                     self.failed = true;
                     return on.exit();
                 }
+                let looking = l.doubt.is_some() && l.app.words_at.is_some();
                 match more {
                     Some(wait) => {
                         if let Some(t) = Instant::now().checked_add(wait) {
@@ -206,6 +260,9 @@ impl ApplicationHandler<Instant> for Runner {
                         }
                     }
                     None => return on.exit(),
+                }
+                if looking {
+                    self.soon(Instant::now() + Doubt::EVERY);
                 }
             }
         }
@@ -220,5 +277,29 @@ impl ApplicationHandler<Instant> for Runner {
         if let Some(l) = &mut self.live {
             l.app.end();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn slow_to_give_up() {
+        let t = Instant::now();
+        let at = |i: u32| t + Doubt::EVERY * i;
+        let mut d = Doubt::default();
+        // A lock screen can't be judged, however long it stays.
+        assert!((0..100).all(|i| d.look(None, at(i)).is_none()) && d.misses == 0);
+        // Covered for two and a half seconds, then there: it works.
+        assert!((100..111).all(|i| d.look(Some(false), at(i)).is_none()));
+        assert_eq!(d.look(Some(true), at(111)), Some(true));
+        let mut d = Doubt::default();
+        assert_eq!((0..12).map(|i| d.look(Some(false), at(i))).last(), Some(Some(false)), "never there");
+        assert!(!d.due(at(11) + Duration::from_millis(6)) && d.due(at(12)), "a fast screen doesn't look more often");
+    }
+    #[test]
+    fn two_strikes() {
+        let v = env!("CARGO_PKG_VERSION");
+        assert_eq!([strikes(""), strikes("2.0.2"), strikes("2.0.2 2"), strikes(v), strikes(&format!("{v} 2")), strikes(&format!("{v} x"))], [0, 0, 0, 1, 2, 1]);
     }
 }

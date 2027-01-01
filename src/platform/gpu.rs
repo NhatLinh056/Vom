@@ -118,7 +118,7 @@ impl Card {
     pub fn name(&self) -> String {
         let find = || unsafe {
             let d = self.dev.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()?;
-            Res::Ok(String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string())
+            Res::Ok(String::from_utf16_lossy(d.Description.split(|c| *c == 0).next().unwrap_or(&[])))
         };
         format!("d3d11 {} composed {}\n", find().unwrap_or_default(), self.comp.is_some())
     }

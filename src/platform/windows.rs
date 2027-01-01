@@ -13,7 +13,7 @@ use windows::{
         Graphics::{Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO}, Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput}, Gdi::*},
         Media::Audio::{eConsole, eRender, Endpoints::{IAudioEndpointVolume, IAudioMeterInformation, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl}, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE, AUDIO_VOLUME_NOTIFICATION_DATA},
         Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
-        System::{LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32}, Com::{StructuredStorage::PROPVARIANT, *}, Variant::{VT_CLSID, VT_LPWSTR}, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::{CF_HDROP, CF_UNICODETEXT}, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2}, Performance::{QueryPerformanceCounter, QueryPerformanceFrequency}, SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS}, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetProcessWorkingSetSize, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
+        System::{LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32}, Com::{StructuredStorage::PROPVARIANT, *}, Variant::{VT_CLSID, VT_LPWSTR}, DataExchange::*, Diagnostics::Debug::MessageBeep, Memory::*, Ole::{CF_HDROP, CF_UNICODETEXT}, Power::{GetSystemPowerStatus, PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS}, ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2}, Performance::{QueryPerformanceCounter, QueryPerformanceFrequency}, StationsAndDesktops::{CloseDesktop, OpenInputDesktop, DESKTOP_READOBJECTS}, SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS}, Threading::{CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetProcessWorkingSetSize, SetThreadPriority, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL}},
         UI::{HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_OEM_3}, Shell::{SHQueryUserNotificationState, DROPFILES, QUNS_RUNNING_D3D_FULL_SCREEN}, WindowsAndMessaging::*},
     },
 };
@@ -94,19 +94,19 @@ pub fn trim() {
 }
 
 /// Whether the notch really is on the screen: `r`, in window points, should be mostly black with bright words.
-/// Reads only the pixels the notch itself covers, and keeps nothing.
-pub fn seen(hwnd: HWND, r: egui::Rect, ppp: f32) -> bool {
+/// Reads only the pixels the notch itself covers, and keeps nothing. Nothing when the screen can't be judged:
+/// it is locked, or Windows is asking for a password.
+pub fn seen(hwnd: HWND, r: egui::Rect, ppp: f32) -> Option<bool> {
     unsafe {
+        let _ = CloseDesktop(OpenInputDesktop(Default::default(), false, DESKTOP_READOBJECTS).ok()?);
         let mut at = RECT::default();
-        if GetWindowRect(hwnd, &mut at).is_err() {
-            return true;
-        }
+        GetWindowRect(hwnd, &mut at).ok()?;
         let (w, h) = ((r.width() * ppp) as i32, (r.height() * ppp) as i32);
         let screen = GetDC(None);
         let mem = CreateCompatibleDC(Some(screen));
         let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
         let mut px = std::ptr::null_mut();
-        let mut found = true;
+        let mut found = None;
         if let Ok(bmp) = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut px, None, 0) {
             let old = SelectObject(mem, bmp.into());
             if BitBlt(mem, 0, 0, w, h, Some(screen), at.left + (r.left() * ppp) as i32, at.top + (r.top() * ppp) as i32, SRCCOPY).is_ok() && !px.is_null() {
@@ -114,7 +114,7 @@ pub fn seen(hwnd: HWND, r: egui::Rect, ppp: f32) -> bool {
                 let all = std::slice::from_raw_parts(px as *const [u8; 4], (w * h) as usize);
                 let dark = all.iter().filter(|p| p[..3].iter().all(|&c| c < 24)).count();
                 let bright = all.iter().filter(|p| p[..3].iter().any(|&c| c > 150)).count();
-                found = dark * 2 > all.len() && bright * 300 > all.len();
+                found = Some(dark * 2 > all.len() && bright * 300 > all.len());
             }
             SelectObject(mem, old);
             let _ = DeleteObject(bmp.into());
